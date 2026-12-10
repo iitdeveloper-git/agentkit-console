@@ -1,4 +1,4 @@
-"""Read-only multi-repo telemetry, task, mistake, and discussion reader for P2 Local Mode."""
+"""Read-only multi-repo telemetry, task, mistake, coaching, and chart reader for P2 Local Mode."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,9 @@ TELEMETRY_TYPES = {
     "subagent_stop",
 }
 TASK_QUEUES = ("backlog", "in-progress", "review", "waiting-review", "waiting-owner", "done")
-VALID_DISCUSSION_NAME = re.compile(r"^[A-Za-z0-9._-]+\.md$")
+SYSTEM_ROLES = {"orchestrator", "self-test", "run-loop", "git-hook", "unknown"}
+VALID_MD_NAME = re.compile(r"^[A-Za-z0-9._-]+\.md$")
+DEFAULT_ATTRIBUTION_CUTOFF = "2026-12-10T22:14:37"
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,32 @@ def _read_project_name(yaml_text: str) -> str:
     if not m:
         return ""
     return _read_yaml_scalar(m.group(1), "name")
+
+
+def _detect_github_repo_slug(repo_path: Path) -> str:
+    cfg = repo_path / ".git" / "config"
+    if not cfg.is_file():
+        return ""
+    txt = cfg.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?\s*$", txt, flags=re.MULTILINE)
+    return m.group(1) if m else ""
+
+
+def _format_age(ts_iso: str, now_ts: float) -> tuple[float, str]:
+    if not ts_iso:
+        return 0.0, "—"
+    try:
+        dt = datetime.fromisoformat(ts_iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        hrs = max(0.0, (now_ts - dt.timestamp()) / 3600.0)
+        if hrs < 1.0:
+            return round(hrs, 1), f"{max(1, int(hrs * 60))}m"
+        if hrs < 48.0:
+            return round(hrs, 1), f"{int(hrs)}h"
+        return round(hrs, 1), f"{int(hrs // 24)}d"
+    except ValueError:
+        return 0.0, "—"
 
 
 def resolve_repo_configs(paths: list[Path]) -> list[RepoConfig]:
@@ -112,6 +141,15 @@ def _normalize_event(raw: dict[str, Any], repo_cfg: RepoConfig) -> dict[str, Any
         tok = int(raw.get("tokens_estimate") or 0)
     except (TypeError, ValueError):
         tok = 0
+
+    event_type = str(raw.get("event_type") or "")
+    agent = str(raw.get("agent") or "unknown") or "unknown"
+    summary = str(raw.get("summary") or "")
+
+    # Attribute owner enforcement overrides cleanly to role=owner
+    if event_type == "enforcement_override" and agent in ("", "unknown") and "used by " in summary:
+        agent = "owner"
+
     return {
         "event_id": str(raw.get("event_id") or ""),
         "ts": str(raw.get("ts") or ""),
@@ -122,12 +160,13 @@ def _normalize_event(raw: dict[str, Any], repo_cfg: RepoConfig) -> dict[str, Any
         "parent_session_id": raw.get("parent_session_id"),
         "runtime": str(raw.get("runtime") or ""),
         "model": str(raw.get("model") or ""),
-        "agent": str(raw.get("agent") or "unknown") or "unknown",
+        "agent": agent,
+        "is_system": agent in SYSTEM_ROLES,
         "parent_agent": raw.get("parent_agent"),
         "task_id": str(raw.get("task_id") or "unassigned") or "unassigned",
-        "event_type": str(raw.get("event_type") or ""),
+        "event_type": event_type,
         "tool": str(raw.get("tool") or ""),
-        "summary": str(raw.get("summary") or ""),
+        "summary": summary,
         "files": files_val,
         "result": str(raw.get("result") or ""),
         "tokens_estimate": tok,
@@ -167,6 +206,15 @@ def _read_events(repo_cfg: RepoConfig) -> list[dict[str, Any]]:
         if key not in merged:
             order.append(key)
             merged[key] = ev
+        else:
+            # Enrich SQLite row with optional JSONL-only fields (tokens_status / cost_usd)
+            existing = merged[key]
+            if not existing.get("tokens_status") and ev.get("tokens_status"):
+                existing["tokens_status"] = ev["tokens_status"]
+            if existing.get("cost_usd") is None and ev.get("cost_usd") is not None:
+                existing["cost_usd"] = ev["cost_usd"]
+            if not existing.get("tokens_estimate") and ev.get("tokens_estimate"):
+                existing["tokens_estimate"] = ev["tokens_estimate"]
 
     events = [merged[k] for k in order]
     events.sort(key=lambda e: e["ts"])
@@ -253,12 +301,50 @@ def _extract_section(text: str, heading: str) -> str:
     return " ".join(lines)[:280]
 
 
-def _read_tasks(repo_cfg: RepoConfig, discussions_by_stem: dict[str, Path]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+def _classify_rule(summary: str) -> str:
+    s = summary.lower()
+    if "protected branch 'dev'" in s or "protected branch" in s:
+        return "protected-branch-push"
+    if "push to main" in s or "git push --all" in s:
+        return "main-or-bulk-push"
+    if "deploy" in s or "prod/uat" in s:
+        return "deploy-actor-lock"
+    if "coaching" in s:
+        return "coaching-write-only"
+    if "secret file" in s or ".env" in s:
+        return "secret-file-guard"
+    if "release/rc tags" in s:
+        return "release-tag-guard"
+    if "outside assigned task worktree" in s:
+        return "worktree-boundary"
+    if "scripts/agents/" in s or "guard-check" in s:
+        return "enforcement-scripts"
+    if ".worktrees/" in s:
+        return "worktree-owner-script"
+    if ".github/" in s:
+        return "ci-workflow-guard"
+    if "agents.md" in s or "ecosystem.yaml" in s or "docs/agent-" in s:
+        return "governance-config"
+    return "other"
+
+
+def _read_tasks(
+    repo_cfg: RepoConfig,
+    discussions_by_stem: dict[str, Path],
+    events: list[dict[str, Any]],
+    github_slug: str,
+    now_ts: float,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     tasks_root = repo_cfg.path / "tasks"
     tasks: list[dict[str, Any]] = []
     counts = {q: 0 for q in TASK_QUEUES}
     if not tasks_root.is_dir():
         return tasks, counts
+
+    events_by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for ev in events:
+        if ev["task_id"] and ev["task_id"] != "unassigned":
+            events_by_task[ev["task_id"]].append(ev)
 
     for queue in TASK_QUEUES:
         qdir = tasks_root / queue
@@ -274,20 +360,62 @@ def _read_tasks(repo_cfg: RepoConfig, discussions_by_stem: dict[str, Path]) -> t
             expected_outcome = _extract_field(txt, "Expected outcome") or _extract_section(txt, "Expected outcome")
             outcome_result = _extract_field(txt, "Outcome result") or ("unknown" if queue == "done" else "pending")
             disc_path = discussions_by_stem.get(md.stem)
+            disc_txt = disc_path.read_text(encoding="utf-8", errors="replace") if disc_path else ""
+
+            tevs = events_by_task.get(md.stem, [])
+            first_ts = tevs[0]["ts"] if tevs else datetime.fromtimestamp(md.stat().st_mtime, tz=timezone.utc).isoformat()
+            age_hours, age_label = _format_age(first_ts, now_ts)
+
+            reviews = [e for e in tevs if e["event_type"] == "review_verdict"]
+            approvals = sum(1 for e in reviews if e["result"] == "approved")
+            changes_req = sum(1 for e in reviews if e["result"] == "changes_requested")
+
+            has_tok = any(e.get("tokens_status") == "recorded" for e in tevs)
+            tok_sum = sum(int(e.get("tokens_estimate") or 0) for e in tevs if e.get("tokens_status") == "recorded") if has_tok else None
+            cost_vals = [float(e["cost_usd"]) for e in tevs if e.get("tokens_status") == "recorded" and e.get("cost_usd") is not None]
+            cost_sum = round(sum(cost_vals), 4) if cost_vals else None
+
+            pr_match = re.search(r"https://github\.com/[^\s)]+/pull/\d+", txt + "\n" + disc_txt)
+            if pr_match:
+                pr_url = pr_match.group(0)
+            elif github_slug:
+                num_m = re.search(r"\bPR\s*#(\d+)\b", txt + "\n" + disc_txt)
+                if num_m:
+                    pr_url = f"https://github.com/{github_slug}/pull/{num_m.group(1)}"
+                else:
+                    pr_url = f"https://github.com/{github_slug}/pulls?q=is%3Apr+{md.stem}"
+            else:
+                pr_url = ""
+
+            owner_agent = _extract_field(txt, "Owner agent") or _extract_field(txt, "Outcome owner") or _extract_field(txt, "Owner") or ""
+            if not owner_agent and tevs:
+                non_sys = [e["agent"] for e in tevs if e["agent"] not in SYSTEM_ROLES]
+                if non_sys:
+                    owner_agent = non_sys[-1]
+
             tasks.append(
                 {
                     "task_id": md.stem,
                     "title": title,
                     "repo_id": repo_cfg.repo_id,
                     "repo": repo_cfg.name,
+                    "github_slug": github_slug,
                     "status": queue,
                     "risk": _extract_field(txt, "Risk") or "unknown",
                     "size": _extract_field(txt, "Size") or "",
-                    "owner_agent": _extract_field(txt, "Owner agent") or _extract_field(txt, "Outcome owner") or _extract_field(txt, "Owner") or "",
+                    "owner_agent": owner_agent,
                     "claimed_by": _extract_field(txt, "Claimed by") or "unclaimed",
                     "sellable_item": _extract_field(txt, "Sellable item") or "",
                     "expected_outcome": expected_outcome,
                     "outcome_result": outcome_result,
+                    "age_hours": age_hours,
+                    "age_label": age_label,
+                    "review_rounds": len(reviews),
+                    "approvals": approvals,
+                    "changes_requested": changes_req,
+                    "tokens_recorded": tok_sum,
+                    "cost_usd": cost_sum,
+                    "pr_url": pr_url,
                     "has_discussion": disc_path is not None,
                     "discussion_name": disc_path.name if disc_path else "",
                     "body": txt,
@@ -308,37 +436,67 @@ def _read_sellable(repo_cfg: RepoConfig) -> tuple[int, int, int]:
     return done, total, pct
 
 
-def read_repo_snapshot(repo_cfg: RepoConfig) -> dict[str, Any]:
+def _attribution_stats(events: list[dict[str, Any]]) -> dict[str, Any]:
+    if not events:
+        return {"total": 0, "role_attributed": 0, "role_pct": 100.0, "actions": 0, "action_task_pct": 100.0}
+    role_ok = sum(1 for e in events if e["agent"] not in ("", "unknown"))
+    actions = [e for e in events if not is_hook_telemetry(e["event_type"])]
+    act_task_ok = sum(1 for e in actions if e["task_id"] not in ("", "unassigned"))
+    return {
+        "total": len(events),
+        "role_attributed": role_ok,
+        "role_pct": round(role_ok * 100.0 / len(events), 1),
+        "actions": len(actions),
+        "action_task_pct": round(act_task_ok * 100.0 / len(actions), 1) if actions else 100.0,
+    }
+
+
+def read_repo_snapshot(repo_cfg: RepoConfig, now_ts: float | None = None) -> dict[str, Any]:
+    now_val = now_ts or datetime.now(timezone.utc).timestamp()
     eco_path = repo_cfg.path / "ecosystem.yaml"
     eco_txt = eco_path.read_text(encoding="utf-8", errors="replace") if eco_path.is_file() else ""
     profile = _read_yaml_scalar(eco_txt, "profile") or "none"
+    cutoff = _read_yaml_scalar(eco_txt, "attribution_fix_ts") or DEFAULT_ATTRIBUTION_CUTOFF
+    github_slug = _detect_github_repo_slug(repo_cfg.path)
 
     disc_dir = repo_cfg.path / "logs" / "discussions"
-    disc_files = (
-        sorted(p for p in disc_dir.glob("*.md") if not p.name.startswith("_"))
-        if disc_dir.is_dir()
-        else []
-    )
+    disc_files = sorted(p for p in disc_dir.glob("*.md") if not p.name.startswith("_")) if disc_dir.is_dir() else []
     disc_by_stem = {p.stem: p for p in disc_files}
+
+    tech_dir = repo_cfg.path / "logs" / "tech-review"
+    tech_files = sorted((p for p in tech_dir.glob("*.md") if not p.name.startswith("_")), reverse=True) if tech_dir.is_dir() else []
+    latest_tech_review = tech_files[0] if tech_files else None
+
+    ci_health_path = repo_cfg.path / "logs" / "ci-health.json"
+    ci_health = None
+    if ci_health_path.is_file():
+        try:
+            ci_health = json.loads(ci_health_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            ci_health = None
 
     events = _read_events(repo_cfg)
     mistakes = _read_mistakes(repo_cfg)
-    tasks, queue_counts = _read_tasks(repo_cfg, disc_by_stem)
+    tasks, queue_counts = _read_tasks(repo_cfg, disc_by_stem, events, github_slug, now_val)
     sell_done, sell_total, sell_pct = _read_sellable(repo_cfg)
 
     hook_events = [e for e in events if is_hook_telemetry(e["event_type"])]
     action_events = [e for e in events if not is_hook_telemetry(e["event_type"])]
-    role_attr = sum(1 for e in events if e["agent"] not in ("", "unknown"))
-    action_task_attr = sum(1 for e in action_events if e["task_id"] not in ("", "unassigned"))
-    hook_in_task = sum(1 for e in hook_events if e["task_id"] not in ("", "unassigned"))
-
     guardrail_blocks = [e for e in events if e["event_type"] == "guardrail_blocked"]
     overrides = [e for e in events if e["event_type"] == "enforcement_override"]
+
+    pre_events = [e for e in events if e["ts"] < cutoff]
+    post_events = [e for e in events if e["ts"] >= cutoff]
+    attr_all = _attribution_stats(events)
+    attr_pre = _attribution_stats(pre_events)
+    attr_post = _attribution_stats(post_events)
+    headline_attr_pct = attr_post["role_pct"] if post_events else attr_all["role_pct"]
 
     summary = {
         "repo_id": repo_cfg.repo_id,
         "name": repo_cfg.name,
         "path": str(repo_cfg.path),
+        "github_slug": github_slug,
         "profile": profile,
         "has_state_db": (repo_cfg.path / ".agentkit" / "state.db").is_file(),
         "has_ecosystem_yaml": eco_path.is_file(),
@@ -350,14 +508,17 @@ def read_repo_snapshot(repo_cfg: RepoConfig) -> dict[str, Any]:
         "mistakes_count": len(mistakes),
         "discussions_count": len(disc_files),
         "discussions": [p.name for p in disc_files],
+        "tech_reviews": [p.name for p in tech_files],
+        "latest_tech_review": latest_tech_review.name if latest_tech_review else "",
+        "ci_health": ci_health,
         "queue_counts": queue_counts,
         "open_tasks_count": sum(queue_counts[k] for k in ("backlog", "in-progress", "review", "waiting-review", "waiting-owner")),
         "sellable_done": sell_done,
         "sellable_total": sell_total,
         "sellable_pct": sell_pct,
-        "role_attributed_pct": round((role_attr * 100.0 / len(events)), 1) if events else 100.0,
-        "action_task_attributed_pct": round((action_task_attr * 100.0 / len(action_events)), 1) if action_events else 100.0,
-        "hook_in_task_pct": round((hook_in_task * 100.0 / len(hook_events)), 1) if hook_events else 0.0,
+        "role_attributed_pct": headline_attr_pct,
+        "action_task_attributed_pct": attr_post["action_task_pct"] if post_events else attr_all["action_task_pct"],
+        "attribution": {"all": attr_all, "pre_fix": attr_pre, "post_fix": attr_post, "cutoff": cutoff},
     }
     return {
         "summary": summary,
@@ -369,8 +530,9 @@ def read_repo_snapshot(repo_cfg: RepoConfig) -> dict[str, Any]:
     }
 
 
-def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
-    snapshots = [read_repo_snapshot(cfg) for cfg in repo_configs]
+def build_portfolio_snapshot(repo_configs: list[RepoConfig], now_ts: float | None = None) -> dict[str, Any]:
+    now_val = now_ts or datetime.now(timezone.utc).timestamp()
+    snapshots = [read_repo_snapshot(cfg, now_ts=now_val) for cfg in repo_configs]
     all_events: list[dict[str, Any]] = []
     all_mistakes: list[dict[str, Any]] = []
     all_tasks: list[dict[str, Any]] = []
@@ -391,14 +553,25 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
     all_blocks.sort(key=lambda e: e["ts"], reverse=True)
     all_overrides.sort(key=lambda e: e["ts"], reverse=True)
 
-    # CTO Role x Model Scorecard
+    # First-pass approval rate (per reviewed task)
+    task_verdicts: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for ev in reversed(all_events):
+        if ev["event_type"] == "review_verdict" and ev["task_id"] not in ("", "unassigned"):
+            task_verdicts[(ev["repo_id"], ev["task_id"])].append(ev["result"])
+    first_pass_ok = sum(1 for vlist in task_verdicts.values() if vlist and vlist[0] == "approved")
+    first_pass_pct = round(first_pass_ok * 100.0 / len(task_verdicts), 1) if task_verdicts else None
+
+    # Agent x Model Scorecard + System separation
     score_buckets: dict[tuple[str, str], dict[str, Any]] = {}
     def _bucket(role: str, model: str) -> dict[str, Any]:
-        key = (role or "unknown", model or "unknown")
+        rk = role or "unknown"
+        mk = model or "unknown"
+        key = (rk, mk)
         if key not in score_buckets:
             score_buckets[key] = {
-                "agent": key[0],
-                "model": key[1],
+                "agent": rk,
+                "model": mk,
+                "is_system": rk in SYSTEM_ROLES,
                 "events": 0,
                 "action_events": 0,
                 "approvals": 0,
@@ -406,14 +579,21 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
                 "guardrail_blocks": 0,
                 "mistakes": 0,
                 "high_critical_mistakes": 0,
+                "has_token_data": False,
                 "tokens_recorded": 0,
                 "cost_usd": 0.0,
+                "latest_ts": "",
+                "latest_task": "",
             }
         return score_buckets[key]
 
     for ev in all_events:
         b = _bucket(ev["agent"], ev["model"])
         b["events"] += 1
+        if ev["ts"] > b["latest_ts"]:
+            b["latest_ts"] = ev["ts"]
+            if ev["task_id"] not in ("", "unassigned"):
+                b["latest_task"] = ev["task_id"]
         if not is_hook_telemetry(ev["event_type"]):
             b["action_events"] += 1
         if ev["event_type"] == "review_verdict":
@@ -424,6 +604,7 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
         if ev["event_type"] == "guardrail_blocked":
             b["guardrail_blocks"] += 1
         if ev.get("tokens_status") == "recorded":
+            b["has_token_data"] = True
             b["tokens_recorded"] += int(ev.get("tokens_estimate") or 0)
             if ev.get("cost_usd") is not None:
                 b["cost_usd"] += float(ev["cost_usd"])
@@ -434,34 +615,102 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
         if m["severity"] in ("high", "critical"):
             b["high_critical_mistakes"] += 1
 
-    scorecard = sorted(
-        score_buckets.values(),
-        key=lambda r: (-r["mistakes"], -r["guardrail_blocks"], -r["events"], r["agent"]),
-    )
-    for row in scorecard:
-        row["cost_usd"] = round(row["cost_usd"], 4)
+    # Tasks count per role for scorecard & stacked bar
+    tasks_per_role: dict[str, dict[str, int]] = defaultdict(lambda: {"done": 0, "active": 0, "waiting": 0, "backlog": 0})
+    for t in all_tasks:
+        owner = t["owner_agent"] or "unassigned"
+        if t["status"] == "done":
+            tasks_per_role[owner]["done"] += 1
+        elif t["status"] in ("in-progress", "review"):
+            tasks_per_role[owner]["active"] += 1
+        elif t["status"] in ("waiting-owner", "waiting-review"):
+            tasks_per_role[owner]["waiting"] += 1
+        else:
+            tasks_per_role[owner]["backlog"] += 1
+
+    scorecard_agents: list[dict[str, Any]] = []
+    scorecard_system: list[dict[str, Any]] = []
+    total_tok_recorded = 0
+    total_cost = 0.0
+    any_token_data = False
+
+    for row in sorted(score_buckets.values(), key=lambda r: (-r["mistakes"], -r["guardrail_blocks"], -r["events"], r["agent"])):
+        has_tok = row.pop("has_token_data")
+        if has_tok:
+            any_token_data = True
+            total_tok_recorded += row["tokens_recorded"]
+            total_cost += row["cost_usd"]
+            row["cost_usd"] = round(row["cost_usd"], 4)
+        else:
+            row["tokens_recorded"] = None
+            row["cost_usd"] = None
+        row["tasks_done"] = tasks_per_role.get(row["agent"], {}).get("done", 0)
+        rev_tot = row["approvals"] + row["changes_requested"]
+        row["first_pass_pct"] = round(row["approvals"] * 100.0 / rev_tot, 1) if rev_tot else None
+        row["status"] = "blocked" if row["high_critical_mistakes"] >= 2 else ("alert" if row["mistakes"] > 0 else ("active" if row["events"] > 0 else "idle"))
+        (scorecard_system if row["is_system"] else scorecard_agents).append(row)
 
     cat_counts = Counter(m["category"] for m in all_mistakes)
     agent_cat_counts = Counter((m["agent"], m["category"]) for m in all_mistakes)
     alerts = []
     for cat, cnt in cat_counts.most_common():
         if cnt >= 2:
-            alerts.append({"kind": "category_repeat", "label": cat, "count": cnt, "message": f"CTO ACTION: '{cat}' repeated {cnt}x"})
+            alerts.append({"kind": "category_repeat", "label": cat, "count": cnt, "message": f"CTO ACTION: '{cat}' repeated {cnt}x -> requires automated check"})
     for (ag, cat), cnt in agent_cat_counts.most_common():
         if cnt >= 2:
-            alerts.append({"kind": "circuit_breaker", "label": f"{ag}:{cat}", "count": cnt, "message": f"CIRCUIT BREAKER: '{ag}' hit '{cat}' {cnt}x"})
+            alerts.append({"kind": "circuit_breaker", "label": f"{ag}:{cat}", "count": cnt, "agent": ag, "message": f"CIRCUIT BREAKER: '{ag}' hit '{cat}' {cnt}x"})
 
-    hook_events = [e for e in all_events if is_hook_telemetry(e["event_type"])]
-    action_events = [e for e in all_events if not is_hook_telemetry(e["event_type"])]
-    total_role_attr = sum(1 for e in all_events if e["agent"] not in ("", "unknown"))
-    total_action_task_attr = sum(1 for e in action_events if e["task_id"] not in ("", "unassigned"))
+    # Needs Attention items (structured for top CEO strip)
+    attention: list[dict[str, Any]] = []
+    for t in all_tasks:
+        if t["status"] in ("waiting-owner", "waiting-review"):
+            attention.append({
+                "kind": t["status"],
+                "severity": "high" if t["risk"].lower() == "high" else "warn",
+                "title": f"{t['task_id']} ({t['repo']})",
+                "detail": f"{t['status']} · age {t['age_label']} · {t['title'][:55]}",
+                "task_id": t["task_id"],
+                "repo_id": t["repo_id"],
+                "pr_url": t["pr_url"],
+            })
+    for al in alerts:
+        attention.append({
+            "kind": al["kind"],
+            "severity": "bad",
+            "title": al["label"],
+            "detail": al["message"],
+            "agent": al.get("agent", ""),
+        })
+    for ev in all_events:
+        if ev["event_type"] == "tech_review":
+            attention.append({
+                "kind": "cto_review",
+                "severity": "info",
+                "title": f"CTO Review · {ev['task_id']}",
+                "detail": ev["summary"][:120],
+                "repo_id": ev["repo_id"],
+                "agent": "cto",
+                "ts": ev["ts"],
+            })
+            break
 
-    # Aggregations for interactive graphs & org/pipeline flows
+    # Pre-fix vs Post-fix attribution across portfolio
+    cutoff = DEFAULT_ATTRIBUTION_CUTOFF
+    pre_evs = [e for e in all_events if e["ts"] < cutoff]
+    post_evs = [e for e in all_events if e["ts"] >= cutoff]
+    attr_all = _attribution_stats(all_events)
+    attr_pre = _attribution_stats(pre_evs)
+    attr_post = _attribution_stats(post_evs)
+
+    # Hourly buckets for timeline + attribution trend + mistakes over time
     time_buckets: dict[str, dict[str, int]] = {}
     for ev in reversed(all_events):
         ts = ev["ts"]
         bkey = f"{ts[5:10]} {ts[11:13]}:00" if len(ts) >= 13 else (ts[:10] or "unknown")
-        bucket = time_buckets.setdefault(bkey, {"actions": 0, "hooks": 0, "blocks": 0, "mistakes": 0})
+        bucket = time_buckets.setdefault(bkey, {"actions": 0, "hooks": 0, "blocks": 0, "mistakes": 0, "role_ok": 0, "total": 0})
+        bucket["total"] += 1
+        if ev["agent"] not in ("", "unknown"):
+            bucket["role_ok"] += 1
         if ev["event_type"] == "guardrail_blocked":
             bucket["blocks"] += 1
         elif is_hook_telemetry(ev["event_type"]):
@@ -471,9 +720,25 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
     for m in all_mistakes:
         ts = m["ts"]
         bkey = f"{ts[5:10]} {ts[11:13]}:00" if len(ts) >= 13 else (ts[:10] or "unknown")
-        bucket = time_buckets.setdefault(bkey, {"actions": 0, "hooks": 0, "blocks": 0, "mistakes": 0})
+        bucket = time_buckets.setdefault(bkey, {"actions": 0, "hooks": 0, "blocks": 0, "mistakes": 0, "role_ok": 0, "total": 0})
         bucket["mistakes"] += 1
-    timeline = [{"bucket": k, **v} for k, v in sorted(time_buckets.items())][-18:]
+
+    timeline = []
+    attribution_trend = []
+    for k, v in sorted(time_buckets.items()):
+        timeline.append({"bucket": k, "actions": v["actions"], "hooks": v["hooks"], "blocks": v["blocks"], "mistakes": v["mistakes"]})
+        attribution_trend.append({"bucket": k, "role_pct": round(v["role_ok"] * 100.0 / v["total"], 1) if v["total"] else 100.0, "total": v["total"]})
+    timeline = timeline[-18:]
+    attribution_trend = attribution_trend[-18:]
+
+    # Blocks vs Overrides by rule
+    rule_blocks = Counter(_classify_rule(e["summary"]) for e in all_blocks)
+    rule_overrides = Counter(_classify_rule(e["summary"]) for e in all_overrides)
+    all_rules = sorted(set(rule_blocks) | set(rule_overrides), key=lambda r: -(rule_blocks[r] + rule_overrides[r]))
+    blocks_vs_overrides = [
+        {"rule": r, "blocks": rule_blocks[r], "overrides": rule_overrides[r]}
+        for r in all_rules
+    ]
 
     cat_hc = Counter(m["category"] for m in all_mistakes if m["severity"] in ("high", "critical"))
     mistake_categories = [
@@ -483,19 +748,30 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
 
     role_map: dict[str, dict[str, int]] = defaultdict(lambda: {"events": 0, "actions": 0, "blocks": 0, "mistakes": 0})
     for ev in all_events:
-        role_key = ev["agent"] or "unknown"
-        role_map[role_key]["events"] += 1
+        rk = ev["agent"] or "unknown"
+        role_map[rk]["events"] += 1
         if not is_hook_telemetry(ev["event_type"]):
-            role_map[role_key]["actions"] += 1
+            role_map[rk]["actions"] += 1
         if ev["event_type"] == "guardrail_blocked":
-            role_map[role_key]["blocks"] += 1
+            role_map[rk]["blocks"] += 1
     for m in all_mistakes:
         role_map[m["agent"] or "unknown"]["mistakes"] += 1
-    role_nodes = [{"role": r, **vals} for r, vals in sorted(role_map.items(), key=lambda kv: -kv[1]["events"])]
+    role_nodes = [{"role": r, "is_system": r in SYSTEM_ROLES, **vals} for r, vals in sorted(role_map.items(), key=lambda kv: -kv[1]["events"])]
 
     pipeline_stages = [
         {"stage": q, "count": sum(r["queue_counts"][q] for r in repos_summary)}
         for q in TASK_QUEUES
+    ]
+
+    tasks_per_agent = [
+        {"agent": ag, **counts}
+        for ag, counts in sorted(tasks_per_role.items(), key=lambda kv: -sum(kv[1].values()))
+    ]
+
+    cost_per_task = [
+        {"task_id": t["task_id"], "repo": t["repo"], "tokens": t["tokens_recorded"], "cost_usd": t["cost_usd"]}
+        for t in all_tasks
+        if t["tokens_recorded"] is not None
     ]
 
     return {
@@ -503,43 +779,69 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
         "overview": {
             "repos_count": len(repos_summary),
             "total_events": len(all_events),
-            "action_events": len(action_events),
-            "hook_events": len(hook_events),
+            "action_events": attr_all["actions"],
+            "hook_events": len(all_events) - attr_all["actions"],
             "open_tasks": sum(r["open_tasks_count"] for r in repos_summary),
             "waiting_owner_tasks": sum(r["queue_counts"]["waiting-owner"] for r in repos_summary),
             "waiting_review_tasks": sum(r["queue_counts"]["waiting-review"] for r in repos_summary),
             "done_tasks": sum(r["queue_counts"]["done"] for r in repos_summary),
+            "first_pass_pct": first_pass_pct,
             "guardrail_blocks": len(all_blocks),
             "enforcement_overrides": len(all_overrides),
             "mistakes": len(all_mistakes),
-            "role_attributed_pct": round((total_role_attr * 100.0 / len(all_events)), 1) if all_events else 100.0,
-            "action_task_attributed_pct": round((total_action_task_attr * 100.0 / len(action_events)), 1) if action_events else 100.0,
+            "has_token_data": any_token_data,
+            "tokens_recorded": total_tok_recorded if any_token_data else None,
+            "cost_usd": round(total_cost, 4) if any_token_data else None,
+            "role_attributed_pct": attr_post["role_pct"] if post_evs else attr_all["role_pct"],
+            "action_task_attributed_pct": attr_post["action_task_pct"] if post_evs else attr_all["action_task_pct"],
+            "attribution": {"all": attr_all, "pre_fix": attr_pre, "post_fix": attr_post, "cutoff": cutoff},
         },
         "repos": repos_summary,
+        "attention": attention,
         "tasks": all_tasks,
         "events": all_events,
         "mistakes": all_mistakes,
         "guardrail_blocks": all_blocks,
         "enforcement_overrides": all_overrides,
-        "scorecard": scorecard,
+        "scorecard": scorecard_agents,
+        "system_scorecard": scorecard_system,
         "alerts": alerts,
         "charts": {
             "timeline": timeline,
+            "attribution_trend": attribution_trend,
             "mistake_categories": mistake_categories,
+            "blocks_vs_overrides": blocks_vs_overrides,
+            "tasks_per_agent": tasks_per_agent,
+            "cost_per_task": cost_per_task,
             "role_nodes": role_nodes,
             "pipeline_stages": pipeline_stages,
         },
     }
 
 
-def read_discussion_file(repo_configs: list[RepoConfig], repo_id: str, filename: str) -> str | None:
-    if not VALID_DISCUSSION_NAME.match(filename):
-        raise ValueError("Invalid discussion filename")
+def _read_safe_repo_doc(repo_configs: list[RepoConfig], repo_id: str, subdir: str, filename: str) -> str | None:
+    if not VALID_MD_NAME.match(filename):
+        raise ValueError("Invalid filename")
     target_repo = next((r for r in repo_configs if r.repo_id == repo_id or r.name == repo_id), None)
     if target_repo is None:
         return None
-    disc_dir = (target_repo.path / "logs" / "discussions").resolve()
-    candidate = (disc_dir / filename).resolve()
-    if not candidate.is_relative_to(disc_dir) or not candidate.is_file():
+    base_dir = (target_repo.path / subdir).resolve()
+    candidate = (base_dir / filename).resolve()
+    if not candidate.is_relative_to(base_dir) or not candidate.is_file():
         return None
     return candidate.read_text(encoding="utf-8", errors="replace")
+
+
+def read_discussion_file(repo_configs: list[RepoConfig], repo_id: str, filename: str) -> str | None:
+    return _read_safe_repo_doc(repo_configs, repo_id, "logs/discussions", filename)
+
+
+def read_coaching_file(repo_configs: list[RepoConfig], repo_id: str, role: str) -> str | None:
+    clean_role = re.sub(r"[^a-zA-Z0-9_-]", "", role)
+    if not clean_role:
+        return None
+    return _read_safe_repo_doc(repo_configs, repo_id, "docs/agent-ecosystem/coaching", f"{clean_role}.md")
+
+
+def read_tech_review_file(repo_configs: list[RepoConfig], repo_id: str, filename: str) -> str | None:
+    return _read_safe_repo_doc(repo_configs, repo_id, "logs/tech-review", filename)

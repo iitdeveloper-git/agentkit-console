@@ -1,17 +1,3 @@
-const state = {
-  repo: "",
-  roleFilter: "",
-  stageFilter: "",
-  mistakeCategoryFilter: "",
-  activeTab: "ceo",
-  showHooks: false,
-  overview: null,
-  tasks: [],
-  scorecard: null,
-  mistakes: [],
-  events: [],
-};
-
 const AGENT_META = {
   owner: { name: "Owner (CEO)", icon: "👑", color: "#f59e0b", grad: "linear-gradient(135deg,#f59e0b,#d97706)" },
   cto: { name: "CTO", icon: "🧠", color: "#a855f7", grad: "linear-gradient(135deg,#a855f7,#7e22ce)" },
@@ -24,9 +10,7 @@ const AGENT_META = {
   security: { name: "Security", icon: "🛡️", color: "#ef4444", grad: "linear-gradient(135deg,#ef4444,#b91c1c)" },
   "ui-ux-designer": { name: "UI/UX Designer", icon: "🎨", color: "#f472b6", grad: "linear-gradient(135deg,#f472b6,#db2777)" },
   "docs-writer": { name: "Docs Writer", icon: "📝", color: "#64748b", grad: "linear-gradient(135deg,#64748b,#334155)" },
-  "market-analyst": { name: "Market Analyst", icon: "📊", color: "#0ea5e9", grad: "linear-gradient(135deg,#0ea5e9,#0369a1)" },
-  "sales-marketing": { name: "Sales & Marketing", icon: "📣", color: "#eab308", grad: "linear-gradient(135deg,#eab308,#ca8a04)" },
-  deployer: { name: "Verifier / Deployer", icon: "🚀", color: "#10b981", grad: "linear-gradient(135deg,#10b981,#047857)" },
+  deployer: { name: "Verifier", icon: "🚀", color: "#10b981", grad: "linear-gradient(135deg,#10b981,#047857)" },
   verifier: { name: "Verifier", icon: "🚀", color: "#10b981", grad: "linear-gradient(135deg,#10b981,#047857)" },
   "git-hook": { name: "Git Hook", icon: "🪝", color: "#64748b", grad: "linear-gradient(135deg,#64748b,#475569)" },
   "run-loop": { name: "Run Loop", icon: "🔁", color: "#8b5cf6", grad: "linear-gradient(135deg,#8b5cf6,#6d28d9)" },
@@ -35,37 +19,84 @@ const AGENT_META = {
   unknown: { name: "Unattributed", icon: "❔", color: "#94a3b8", grad: "linear-gradient(135deg,#94a3b8,#475569)" },
 };
 
+const state = {
+  repo: "",
+  roleFilter: "",
+  stageFilter: "",
+  mistakeCategoryFilter: "",
+  ruleFilter: "",
+  search: "",
+  activeTab: "overview",
+  showHooks: false,
+  overview: null,
+  tasks: [],
+  scorecard: null,
+  mistakes: [],
+  events: [],
+};
+
+const esc = (s) =>
+  String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
 function agentInfo(role) {
   const key = String(role || "unknown").toLowerCase();
-  if (AGENT_META[key]) return { key, ...AGENT_META[key] };
-  return {
-    key,
-    name: role || "Unknown",
-    icon: "🤖",
-    color: "#38bdf8",
-    grad: "linear-gradient(135deg,#38bdf8,#4f46e5)",
+  return AGENT_META[key] ? { key, ...AGENT_META[key] } : {
+    key, name: role || "Unknown", icon: "🤖", color: "#38bdf8", grad: "linear-gradient(135deg,#38bdf8,#4f46e5)",
   };
 }
 
-function agentBadgeHtml(role) {
+function agentChip(role) {
   if (!role || role === "unassigned" || role === "—") return `<span class="muted">${esc(role || "—")}</span>`;
   const a = agentInfo(role);
   return `<span class="agent-chip"><span class="avatar-circle-sm" style="background:${a.grad}">${a.icon}</span><span>${esc(a.name)}</span></span>`;
 }
 
-const esc = (s) =>
-  String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-
 function badgeClass(val) {
   const v = String(val || "").toLowerCase();
-  if (["done", "approved", "met", "ok", "low"].includes(v)) return "badge-ok";
-  if (["waiting-owner", "waiting-review", "review", "medium", "med", "partial", "pending"].includes(v)) return "badge-warn";
+  if (["done", "approved", "met", "ok", "low", "active"].includes(v)) return "badge-ok";
+  if (["waiting-owner", "waiting-review", "review", "medium", "med", "partial", "pending", "alert"].includes(v)) return "badge-warn";
   if (["high", "critical", "not_met", "blocked", "changes_requested"].includes(v)) return "badge-bad";
   return "badge-info";
+}
+
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  setTimeout(() => t.classList.add("hidden"), 2200);
+}
+
+function syncUrl() {
+  const p = new URLSearchParams();
+  if (state.repo) p.set("repo", state.repo);
+  if (state.activeTab !== "overview") p.set("tab", state.activeTab);
+  if (state.roleFilter) p.set("role", state.roleFilter);
+  if (state.stageFilter) p.set("stage", state.stageFilter);
+  if (state.mistakeCategoryFilter) p.set("cat", state.mistakeCategoryFilter);
+  if (state.ruleFilter) p.set("rule", state.ruleFilter);
+  if (state.search) p.set("q", state.search);
+  const qs = p.toString();
+  window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
+}
+
+function restoreFromUrl() {
+  const p = new URLSearchParams(window.location.search);
+  state.repo = p.get("repo") || "";
+  state.activeTab = p.get("tab") || "overview";
+  state.roleFilter = p.get("role") || "";
+  state.stageFilter = p.get("stage") || "";
+  state.mistakeCategoryFilter = p.get("cat") || "";
+  state.ruleFilter = p.get("rule") || "";
+  state.search = p.get("q") || "";
+  document.getElementById("taskSearch").value = state.search;
+  switchTab(state.activeTab, false);
+}
+
+function switchTab(tabName, updateUrl = true) {
+  state.activeTab = tabName;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
+  if (updateUrl) syncUrl();
 }
 
 async function fetchJson(url) {
@@ -82,13 +113,11 @@ function renderMarkdownSafe(md) {
     const line = esc(raw).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
     if (/^#{1,3}\s+/.test(raw)) {
       if (inList) { out.push("</ul>"); inList = false; }
-      const txt = line.replace(/^#{1,3}\s+/, "");
-      out.push(`<h3>${txt}</h3>`);
+      out.push(`<h3>${line.replace(/^#{1,3}\s+/, "")}</h3>`);
     } else if (/^\s*-\s+\[(x| )\]\s+/i.test(raw)) {
       if (!inList) { out.push("<ul>"); inList = true; }
       const checked = /^\s*-\s+\[x\]/i.test(raw);
-      const body = line.replace(/^\s*-\s+\[(x| )\]\s+/i, "");
-      out.push(`<li>${checked ? "✅" : "⬜"} ${body}</li>`);
+      out.push(`<li>${checked ? "✅" : "⬜"} ${line.replace(/^\s*-\s+\[(x| )\]\s+/i, "")}</li>`);
     } else if (/^\s*-\s+/.test(raw)) {
       if (!inList) { out.push("<ul>"); inList = true; }
       out.push(`<li>${line.replace(/^\s*-\s+/, "")}</li>`);
@@ -103,334 +132,206 @@ function renderMarkdownSafe(md) {
   return `<div class="md-view">${out.join("")}</div>`;
 }
 
-function showTooltip(evt, html) {
-  const tt = document.getElementById("chartTooltip");
-  tt.innerHTML = html;
-  tt.classList.remove("hidden");
-  tt.style.left = `${Math.min(window.innerWidth - 220, evt.clientX + 14)}px`;
-  tt.style.top = `${Math.max(12, evt.clientY - 28)}px`;
+function sparklineSvg(vals, color) {
+  const arr = vals && vals.length ? vals : [0, 0];
+  const W = 72, H = 28, max = Math.max(1, ...arr);
+  const pts = arr.map((v, i) => {
+    const x = arr.length === 1 ? W / 2 : (i * (W - 4)) / (arr.length - 1) + 2;
+    const y = H - 3 - ((v / max) * (H - 6));
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><polyline fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/></svg>`;
 }
 
-function hideTooltip() {
-  document.getElementById("chartTooltip").classList.add("hidden");
+function radialSvg(pct, color, size = 46) {
+  const r = (size - 8) / 2, c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const offset = c * (1 - clamped / 100);
+  return `
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="var(--border)" stroke-width="5"/>
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="5"
+        stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+        transform="rotate(-90 ${size / 2} ${size / 2})"/>
+      <text x="${size / 2}" y="${size / 2 + 3.5}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="800">${Math.round(clamped)}%</text>
+    </svg>`;
 }
 
 function renderActiveFilters() {
   const bar = document.getElementById("activeFiltersBar");
   const pills = [];
   if (state.repo) pills.push(`<button class="filter-tag" data-clear="repo">Repo: ${esc(state.repo)} ×</button>`);
-  if (state.roleFilter) pills.push(`<button class="filter-tag" data-clear="role">Role: ${esc(state.roleFilter)} ×</button>`);
+  if (state.roleFilter) pills.push(`<button class="filter-tag" data-clear="role">Agent: ${esc(state.roleFilter)} ×</button>`);
   if (state.stageFilter) pills.push(`<button class="filter-tag" data-clear="stage">Stage: ${esc(state.stageFilter)} ×</button>`);
   if (state.mistakeCategoryFilter) pills.push(`<button class="filter-tag" data-clear="cat">Category: ${esc(state.mistakeCategoryFilter)} ×</button>`);
+  if (state.ruleFilter) pills.push(`<button class="filter-tag" data-clear="rule">Rule: ${esc(state.ruleFilter)} ×</button>`);
   bar.innerHTML = pills.join("");
   bar.querySelectorAll("[data-clear]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const k = btn.dataset.clear;
       if (k === "repo") { state.repo = ""; document.getElementById("repoFilter").value = ""; refreshAll().catch(console.error); return; }
       if (k === "role") state.roleFilter = "";
-      if (k === "stage") { state.stageFilter = ""; document.getElementById("taskStatusFilter").value = ""; }
+      if (k === "stage") state.stageFilter = "";
       if (k === "cat") state.mistakeCategoryFilter = "";
-      rerenderInteractive();
-    });
-  });
-  document.getElementById("clearRoleFilterBtn").classList.toggle("hidden", !state.roleFilter);
-  document.getElementById("clearCatFilterBtn").classList.toggle("hidden", !state.mistakeCategoryFilter);
-}
-
-function renderKpis(ov) {
-  const el = document.getElementById("kpiStrip");
-  const cards = [
-    ["Repos Watched", ov.repos_count, "SQLite mode=ro"],
-    ["Action Events", ov.action_events, `${ov.hook_events} hook telemetry`],
-    ["Open Tasks", ov.open_tasks, `${ov.done_tasks} done`],
-    ["Waiting Owner", ov.waiting_owner_tasks, `${ov.waiting_review_tasks} waiting review`],
-    ["Role Attribution", `${ov.role_attributed_pct}%`, `${ov.action_task_attributed_pct}% actions have task`],
-    ["Mistakes / Blocks", `${ov.mistakes} / ${ov.guardrail_blocks}`, `${ov.enforcement_overrides} owner overrides`],
-  ];
-  el.innerHTML = cards
-    .map(
-      ([label, val, sub]) => `
-      <div class="kpi-card">
-        <div class="kpi-label">${esc(label)}</div>
-        <div class="kpi-value">${esc(val)}</div>
-        <div class="kpi-sub">${esc(sub)}</div>
-      </div>`
-    )
-    .join("");
-}
-
-function renderPipelineFlow(stages) {
-  const colors = {
-    backlog: "#64748b",
-    "in-progress": "#38bdf8",
-    review: "#a78bfa",
-    "waiting-review": "#f59e0b",
-    "waiting-owner": "#fb923c",
-    done: "#22c55e",
-  };
-  const total = Math.max(1, (stages || []).reduce((s, x) => s + x.count, 0));
-  const el = document.getElementById("pipelineFlow");
-  el.innerHTML = (stages || [])
-    .map((s) => {
-      const pct = Math.round((s.count * 100) / total);
-      const selected = state.stageFilter === s.stage ? "selected" : "";
-      const col = colors[s.stage] || "#38bdf8";
-      return `
-      <button class="stage-node ${selected}" data-stage="${esc(s.stage)}">
-        <div class="stage-top">
-          <span class="stage-name">${esc(s.stage)}</span>
-          <span class="muted">${pct}%</span>
-        </div>
-        <div class="stage-count" style="color:${col}">${esc(s.count)}</div>
-        <div class="stage-bar"><div class="stage-bar-fill" style="width:${pct}%;background:${col}"></div></div>
-      </button>`;
-    })
-    .join("");
-  el.querySelectorAll("[data-stage]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const st = btn.dataset.stage;
-      state.stageFilter = state.stageFilter === st ? "" : st;
-      document.getElementById("taskStatusFilter").value = state.stageFilter;
+      if (k === "rule") state.ruleFilter = "";
       rerenderInteractive();
     });
   });
 }
 
-function renderOrgFlow(roleNodes) {
-  const byRole = Object.fromEntries((roleNodes || []).map((r) => [r.role, r]));
-  const rosterKeys = Array.from(
-    new Set([
-      "owner", "cto", "product-manager", "manager", "architect", "builder",
-      "reviewer", "tester", "security", "ui-ux-designer", "docs-writer",
-      "market-analyst", "sales-marketing", "deployer", "orchestrator",
-      "git-hook", "run-loop", "self-test", "unknown",
-      ...(roleNodes || []).map((r) => r.role),
-    ])
-  ).filter((r) => r !== "verifier" || byRole.verifier);
-
-  const rosterEl = document.getElementById("agentRosterStrip");
-  rosterEl.innerHTML = rosterKeys
-    .map((roleKey) => {
-      const a = agentInfo(roleKey);
-      const m = byRole[roleKey] || { events: 0, blocks: 0, mistakes: 0 };
-      const sel = state.roleFilter === roleKey ? "selected" : "";
-      return `
-      <button class="avatar-card ${sel}" data-role="${esc(roleKey)}">
-        <span class="avatar-circle" style="background:${a.grad}">${a.icon}</span>
-        <span class="avatar-meta">
-          <div class="avatar-name">${esc(a.name)}</div>
-          <div class="avatar-stats">${m.events} ev · ${m.mistakes} err · ${m.blocks} blk</div>
-        </span>
-      </button>`;
-    })
-    .join("");
-  rosterEl.querySelectorAll("[data-role]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const r = btn.dataset.role;
-      state.roleFilter = state.roleFilter === r ? "" : r;
-      rerenderInteractive();
-    });
-  });
-
-  const layout = [
-    { role: "owner", x: 245, y: 10 },
-    { role: "cto", x: 90, y: 92 },
-    { role: "product-manager", x: 245, y: 92 },
-    { role: "manager", x: 400, y: 92 },
-    { role: "architect", x: 14, y: 184 },
-    { role: "builder", x: 130, y: 184 },
-    { role: "reviewer", x: 246, y: 184 },
-    { role: "tester", x: 362, y: 184 },
-    { role: "security", x: 478, y: 184 },
-    { role: "deployer", x: 72, y: 270 },
-    { role: "docs-writer", x: 190, y: 270 },
-    { role: "orchestrator", x: 308, y: 270 },
-    { role: "unknown", x: 426, y: 270 },
-  ];
-  const edges = [
-    ["owner", "cto"], ["owner", "product-manager"], ["owner", "manager"],
-    ["cto", "architect"], ["cto", "security"], ["cto", "reviewer"],
-    ["product-manager", "reviewer"], ["product-manager", "docs-writer"],
-    ["manager", "builder"], ["manager", "tester"], ["manager", "deployer"],
-    ["orchestrator", "builder"], ["orchestrator", "reviewer"],
-  ];
-  const pos = Object.fromEntries(layout.map((n) => [n.role, n]));
-  const W = 598, H = 340, NW = 108, NH = 56;
-
-  const edgesSvg = edges
-    .map(([a, b]) => {
-      const p1 = pos[a], p2 = pos[b];
-      if (!p1 || !p2) return "";
-      const x1 = p1.x + NW / 2, y1 = p1.y + NH / 2;
-      const x2 = p2.x + NW / 2, y2 = p2.y + NH / 2;
-      return `<path d="M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}" fill="none" stroke="rgba(148,163,184,0.32)" stroke-width="1.6" stroke-dasharray="4 3"/>`;
-    })
-    .join("");
-
-  const nodesSvg = layout
-    .map((n) => {
-      const a = agentInfo(n.role);
-      const m = byRole[n.role] || { events: 0, blocks: 0, mistakes: 0 };
-      const stroke = m.mistakes > 0 ? "#ef4444" : m.blocks > 0 ? "#f59e0b" : m.events > 0 ? "#22c55e" : "rgba(148,163,184,0.35)";
-      const sel = state.roleFilter === n.role ? "selected" : "";
-    const shortLbl = {
-      "product-manager": "PM",
-      deployer: "Verifier",
-      "docs-writer": "Docs",
-      unknown: "Unknown",
-    }[n.role] || a.name.slice(0, 12);
-    return `
-      <g class="org-node ${sel}" data-role="${esc(n.role)}">
-        <rect x="${n.x}" y="${n.y}" width="${NW}" height="${NH}" rx="11" fill="var(--panel-solid)" stroke="${stroke}" stroke-width="1.6"/>
-        <circle cx="${n.x + 17}" cy="${n.y + 20}" r="10" fill="${a.color}" fill-opacity="0.24" stroke="${a.color}" stroke-width="1"/>
-        <text x="${n.x + 17}" y="${n.y + 24}" text-anchor="middle" font-size="11">${a.icon}</text>
-        <text x="${n.x + 32}" y="${n.y + 23}" fill="var(--text)" font-size="10.5" font-weight="700">${esc(shortLbl)}</text>
-        <text x="${n.x + NW / 2}" y="${n.y + 44}" text-anchor="middle" fill="var(--muted)" font-size="9.5">${m.events} ev · ${m.mistakes} err</text>
-      </g>`;
-    })
-    .join("");
-
-  const wrap = document.getElementById("orgFlowContainer");
-  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${edgesSvg}${nodesSvg}</svg>`;
-  wrap.querySelectorAll("[data-role]").forEach((g) => {
-    g.addEventListener("click", () => {
-      const r = g.dataset.role;
-      state.roleFilter = state.roleFilter === r ? "" : r;
-      rerenderInteractive();
-    });
-  });
-}
-
-function renderTimelineChart(timeline) {
-  const wrap = document.getElementById("timelineChart");
-  if (!timeline || !timeline.length) {
-    wrap.innerHTML = `<p class="muted">No timeline buckets yet.</p>`;
+function renderAttention(items) {
+  const wrap = document.getElementById("attentionStrip");
+  if (!items || !items.length) {
+    wrap.innerHTML = `<div class="attention-head"><span>All Clear — No blockers or waiting-owner items</span></div>`;
     return;
   }
-  const W = 580, H = 260, PAD_L = 36, PAD_B = 42, PAD_T = 16, PAD_R = 14;
-  const chartW = W - PAD_L - PAD_R;
-  const chartH = H - PAD_T - PAD_B;
-  const maxVal = Math.max(1, ...timeline.map((b) => b.actions + b.blocks + b.mistakes));
-  const step = chartW / timeline.length;
-  const bw = Math.max(10, Math.min(26, step * 0.62));
-
-  const grid = [0, 0.5, 1].map((frac) => {
-    const y = PAD_T + chartH * (1 - frac);
-    const val = Math.round(maxVal * frac);
-    return `
-      <line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3"/>
-      <text x="${PAD_L - 6}" y="${y + 4}" text-anchor="end" fill="var(--muted)" font-size="10">${val}</text>`;
-  }).join("");
-
-  const linePts = [];
-  const bars = timeline
-    .map((b, idx) => {
-      const cx = PAD_L + step * idx + step / 2;
-      const x = cx - bw / 2;
-      const hAct = (b.actions / maxVal) * chartH;
-      const hBlk = (b.blocks / maxVal) * chartH;
-      const hMst = (b.mistakes / maxVal) * chartH;
-      const yAct = PAD_T + chartH - hAct;
-      const yBlk = yAct - hBlk;
-      const yMst = yBlk - hMst;
-      linePts.push(`${cx},${yMst}`);
-      const showLbl = idx % Math.max(1, Math.ceil(timeline.length / 6)) === 0;
-      return `
-      <g class="tbar" data-idx="${idx}" style="cursor:pointer">
-        <rect x="${x}" y="${yAct}" width="${bw}" height="${hAct}" rx="3" fill="#38bdf8"/>
-        <rect x="${x}" y="${yBlk}" width="${bw}" height="${hBlk}" rx="2" fill="#f59e0b"/>
-        <rect x="${x}" y="${yMst}" width="${bw}" height="${hMst}" rx="2" fill="#ef4444"/>
-        ${showLbl ? `<text x="${cx}" y="${H - 16}" text-anchor="middle" fill="var(--muted)" font-size="9.5">${esc(b.bucket.slice(6))}</text>` : ""}
-      </g>`;
-    })
-    .join("");
-
-  const trend = linePts.length > 1
-    ? `<polyline fill="none" stroke="#818cf8" stroke-width="1.8" stroke-opacity="0.7" points="${linePts.join(" ")}"/>`
-    : "";
-
-  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${bars}${trend}</svg>`;
-  wrap.querySelectorAll(".tbar").forEach((g) => {
-    g.addEventListener("mousemove", (evt) => {
-      const b = timeline[Number(g.dataset.idx)];
-      if (!b) return;
-      showTooltip(
-        evt,
-        `<b>${esc(b.bucket)}</b><br/>Actions: ${b.actions}<br/>Hook telemetry: ${b.hooks}<br/>Blocks: ${b.blocks}<br/>Mistakes: ${b.mistakes}`
-      );
-    });
-    g.addEventListener("mouseleave", hideTooltip);
-  });
-}
-
-function radialSvg(pct, color, size = 64) {
-  const r = (size - 10) / 2;
-  const c = 2 * Math.PI * r;
-  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
-  const offset = c * (1 - clamped / 100);
-  return `
-    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="var(--border)" stroke-width="6"/>
-      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="6"
-        stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
-        transform="rotate(-90 ${size / 2} ${size / 2})"/>
-      <text x="${size / 2}" y="${size / 2 + 4}" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="800">${Math.round(clamped)}%</text>
-    </svg>`;
-}
-
-function renderRepos(repos) {
-  const sel = document.getElementById("repoFilter");
-  const cur = state.repo;
-  sel.innerHTML = `<option value="">All Repos (${repos.length})</option>` +
-    repos.map((r) => `<option value="${esc(r.repo_id)}">${esc(r.name)}</option>`).join("");
-  if (cur && repos.some((r) => r.repo_id === cur)) sel.value = cur;
-
-  const cards = document.getElementById("repoCards");
-  cards.innerHTML = repos
-    .map((r) => {
-      const q = r.queue_counts || {};
-      const selected = state.repo === r.repo_id ? "selected" : "";
-      const dbPill = r.has_state_db ? "state.db (mode=ro)" : "JSONL / Markdown";
-      return `
-      <div class="repo-card ${selected}" data-repo-card="${esc(r.repo_id)}">
-        <div class="repo-card-row">
+  wrap.innerHTML = `
+    <div class="attention-head">
+      <span>🚨 Needs Attention (${items.length})</span>
+      <span class="muted">Click any item to inspect · Review opens GitHub PR</span>
+    </div>
+    <div class="attention-list">
+      ${items.map((it, idx) => {
+        const actions = it.pr_url
+          ? `<a class="btn btn-xs btn-primary" href="${esc(it.pr_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Review PR ↗</a>`
+          : "";
+        return `
+        <div class="attn-card sev-${esc(it.severity)}" data-attn="${idx}">
           <div>
-            <div class="repo-name">${esc(r.name)}</div>
-            <div class="repo-path mono">${esc(r.path)}</div>
-            <span class="badge badge-info">profile: ${esc(r.profile)}</span>
-            <span class="pill">${esc(dbPill)}</span>
+            <div class="attn-title">${esc(it.title)}</div>
+            <div class="attn-detail">${esc(it.detail)}</div>
           </div>
-          <div title="Sellable readiness ${esc(r.sellable_done)}/${esc(r.sellable_total)}">
-            ${radialSvg(r.sellable_pct, r.sellable_pct >= 80 ? "#22c55e" : "#38bdf8", 68)}
-          </div>
-        </div>
-        <div class="pill-row">
-          <span class="pill">events: ${esc(r.total_events)}</span>
-          <span class="pill">role attr: ${esc(r.role_attributed_pct)}%</span>
-          <span class="pill">open: ${esc(r.open_tasks_count)}</span>
-          <span class="pill">waiting-owner: ${esc(q["waiting-owner"] || 0)}</span>
-          <span class="pill">done: ${esc(q.done || 0)}</span>
-        </div>
-      </div>`;
-    })
-    .join("");
+          <div class="attn-actions">${actions}</div>
+        </div>`;
+      }).join("")}
+    </div>`;
 
-  cards.querySelectorAll("[data-repo-card]").forEach((card) => {
-    card.addEventListener("click", () => {
-      const rid = card.dataset.repoCard;
-      state.repo = state.repo === rid ? "" : rid;
-      document.getElementById("repoFilter").value = state.repo;
-      refreshAll().catch(console.error);
+  wrap.querySelectorAll("[data-attn]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const it = items[Number(el.dataset.attn)];
+      if (!it) return;
+      if (it.task_id) {
+        const t = state.tasks.find((x) => x.task_id === it.task_id && x.repo_id === it.repo_id);
+        if (t) return openTaskDrawer(t);
+      }
+      if (it.kind === "cto_review") {
+        const repo = (state.overview.repos || []).find((r) => r.repo_id === it.repo_id);
+        if (repo && repo.latest_tech_review) return openTechReviewDrawer(repo.repo_id, repo.latest_tech_review);
+      }
+      if (it.agent) return openAgentDrawer(it.agent, "");
+      if (it.kind === "category_repeat") {
+        state.mistakeCategoryFilter = it.title;
+        switchTab("charts");
+        rerenderInteractive();
+      }
     });
   });
 }
 
-function renderTasks() {
-  const st = state.stageFilter || document.getElementById("taskStatusFilter").value;
+function renderKpis(ov, charts) {
+  const tl = (charts && charts.timeline) || [];
+  const actSpark = tl.map((b) => b.actions);
+  const blkSpark = tl.map((b) => b.blocks);
+  const attrSpark = ((charts && charts.attribution_trend) || []).map((b) => b.role_pct);
+  const prePct = ov.attribution?.pre_fix?.role_pct ?? 0;
+  const postPct = ov.attribution?.post_fix?.role_pct ?? ov.role_attributed_pct;
+  const costLabel = ov.has_token_data && ov.cost_usd !== null ? `$${Number(ov.cost_usd).toFixed(4)}` : "no data";
+  const tokSub = ov.has_token_data && ov.tokens_recorded !== null ? `${ov.tokens_recorded} tokens recorded` : "0 claude -p JSON runs yet";
+
+  const tiles = [
+    { label: "Tasks Done", val: ov.done_tasks, sub: `${ov.open_tasks} open · ${ov.waiting_owner_tasks} waiting owner`, spark: actSpark, color: "#22c55e", target: "chart-tasks-agent" },
+    { label: "First-Pass %", val: ov.first_pass_pct !== null ? `${ov.first_pass_pct}%` : "no data", sub: "1st review approved", spark: actSpark, color: "#38bdf8", target: "chart-tasks-agent" },
+    { label: "Post-Fix Attribution", val: `${postPct}%`, sub: `Pre-fix: ${prePct}% (before b917f48)`, spark: attrSpark, color: postPct >= 95 ? "#22c55e" : "#f59e0b", target: "chart-attribution" },
+    { label: "Guardrail Blocks", val: ov.guardrail_blocks, sub: `${ov.enforcement_overrides} owner overrides`, spark: blkSpark, color: "#f59e0b", target: "chart-blocks-overrides" },
+    { label: "Total Cost", val: costLabel, sub: tokSub, spark: [0, 0], color: "#a855f7", target: "chart-cost" },
+  ];
+
+  const el = document.getElementById("kpiStrip");
+  el.innerHTML = tiles.map((t, i) => `
+    <button class="kpi-card" data-kpi-idx="${i}">
+      <div>
+        <div class="kpi-label">${esc(t.label)}</div>
+        <div class="kpi-value">${esc(t.val)}</div>
+        <div class="kpi-sub">${esc(t.sub)}</div>
+      </div>
+      ${sparklineSvg(t.spark, t.color)}
+    </button>
+  `).join("");
+
+  el.querySelectorAll("[data-kpi-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = tiles[Number(btn.dataset.kpiIdx)].target;
+      switchTab("charts");
+      setTimeout(() => document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+    });
+  });
+}
+
+function renderAgentCards(sc) {
+  const agents = sc.scorecard || [];
+  const maxDone = Math.max(1, ...agents.map((a) => a.tasks_done || 0));
+  const grid = document.getElementById("agentCardsGrid");
+  grid.innerHTML = agents.length
+    ? agents.map((r, idx) => {
+        const a = agentInfo(r.agent);
+        const health = Math.max(15, 100 - r.high_critical_mistakes * 15 - r.mistakes * 5);
+        const hCol = health >= 80 ? "#22c55e" : health >= 55 ? "#f59e0b" : "#ef4444";
+        const barPct = Math.round(((r.tasks_done || 0) * 100) / maxDone);
+        const sel = state.roleFilter === r.agent ? "selected" : "";
+        const tokText = r.tokens_recorded !== null ? `${r.tokens_recorded} tok` : "no data";
+        return `
+        <button class="agent-card ${sel}" data-agent-idx="${idx}">
+          <div class="agent-card-top">
+            <div class="agent-id-row">
+              <span class="avatar-circle" style="background:${a.grad}">${a.icon}</span>
+              <div style="min-width:0">
+                <div class="agent-title">${esc(a.name)}</div>
+                <div class="agent-model">${esc(r.model || "—")} · <span class="badge ${badgeClass(r.status)}">${esc(r.status)}</span></div>
+              </div>
+            </div>
+            ${radialSvg(health, hCol, 46)}
+          </div>
+          <div class="agent-meta-row">
+            <span>Task: <b>${esc(r.latest_task || "idle")}</b></span>
+            <span>Mistakes: <b>${r.mistakes}</b></span>
+          </div>
+          <div class="mini-bar" title="Tasks done: ${r.tasks_done}"><div class="mini-bar-fill" style="width:${barPct}%"></div></div>
+          <div class="agent-meta-row">
+            <span>Done: ${r.tasks_done} · Ev: ${r.events}</span>
+            <span>Tokens: ${esc(tokText)}</span>
+          </div>
+        </button>`;
+      }).join("")
+    : `<p class="muted">No agent events recorded yet.</p>`;
+
+  grid.querySelectorAll("[data-agent-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = agents[Number(btn.dataset.agentIdx)];
+      if (r) openAgentDrawer(r.agent, r.model);
+    });
+  });
+
+  const sys = sc.system_scorecard || [];
+  document.getElementById("systemStrip").innerHTML = sys.map((s) => {
+    const a = agentInfo(s.agent);
+    return `<button class="sys-pill" data-sys="${esc(s.agent)}"><span>${a.icon}</span><b>${esc(a.name)}</b><span class="muted">${s.events} ev · ${s.mistakes} err</span></button>`;
+  }).join("") || `<span class="muted">No system telemetry.</span>`;
+
+  document.querySelectorAll("[data-sys]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.roleFilter = state.roleFilter === btn.dataset.sys ? "" : btn.dataset.sys;
+      rerenderInteractive();
+    });
+  });
+}
+
+function renderKanban() {
+  const queues = ["backlog", "in-progress", "review", "waiting-review", "waiting-owner", "done"];
   const rk = document.getElementById("taskRiskFilter").value;
-  const q = document.getElementById("taskSearch").value.trim().toLowerCase();
-  const rows = state.tasks.filter((t) => {
-    if (st && t.status !== st) return false;
+  const q = state.search.trim().toLowerCase();
+
+  const filtered = state.tasks.filter((t) => {
+    if (state.stageFilter && t.status !== state.stageFilter) return false;
     if (rk && t.risk.toLowerCase() !== rk) return false;
     if (state.roleFilter && (t.owner_agent || "").toLowerCase() !== state.roleFilter.toLowerCase()) return false;
     if (q) {
@@ -440,187 +341,329 @@ function renderTasks() {
     return true;
   });
 
-  const body = document.getElementById("tasksBody");
-  if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="7" class="muted">No matching tasks found.</td></tr>`;
-    return;
-  }
-  body.innerHTML = rows
-    .map(
-      (t, idx) => `
-      <tr class="clickable" data-task-idx="${idx}">
-        <td><b>${esc(t.repo)}</b></td>
-        <td><b>${esc(t.task_id)}</b><div class="muted">${esc(t.title.replace(/^[A-Z]+-\S+\s*:?\s*/i, "").slice(0, 68))}</div></td>
-        <td><span class="badge ${badgeClass(t.status)}">${esc(t.status)}</span></td>
-        <td><span class="badge ${badgeClass(t.risk)}">${esc(t.risk)}</span></td>
-        <td>${agentBadgeHtml(t.owner_agent || "—")}<div class="muted">${esc(t.claimed_by)}</div></td>
-        <td>${esc(t.expected_outcome || "—")}</td>
-        <td><span class="badge ${badgeClass(t.outcome_result)}">${esc(t.outcome_result)}</span></td>
-      </tr>`
-    )
-    .join("");
+  const board = document.getElementById("kanbanBoard");
+  board.innerHTML = queues.map((col) => {
+    const colTasks = filtered.filter((t) => t.status === col);
+    return `
+    <div class="kanban-col">
+      <div class="kanban-col-head"><span>${esc(col)}</span><span>${colTasks.length}</span></div>
+      <div class="kanban-cards">
+        ${colTasks.map((t) => {
+          const rCls = `risk-${t.risk.toLowerCase()}`;
+          const blocker = (col === "waiting-owner" || col === "waiting-review")
+            ? `<span class="badge badge-warn">Needs Review</span>`
+            : "";
+          const reviewLink = (col === "waiting-owner" && t.pr_url)
+            ? `<a class="btn btn-xs btn-primary" href="${esc(t.pr_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Review ↗</a>`
+            : "";
+          return `
+          <div class="k-card ${rCls}" data-task-id="${esc(t.task_id)}" data-repo-id="${esc(t.repo_id)}">
+            <div class="k-card-top">
+              <span>${esc(t.task_id)}</span>
+              <span class="muted">${esc(t.age_label)}</span>
+            </div>
+            <div class="k-title">${esc(t.title.replace(/^[A-Z]+-\S+\s*:?\s*/i, ""))}</div>
+            <div class="k-foot">
+              ${agentChip(t.owner_agent || "unassigned")}
+              <span class="badge ${badgeClass(t.risk)}">${esc(t.risk)}</span>
+              ${blocker}
+              ${reviewLink}
+            </div>
+          </div>`;
+        }).join("") || `<div class="muted" style="font-size:11px">Empty</div>`}
+      </div>
+    </div>`;
+  }).join("");
 
-  body.querySelectorAll("tr[data-task-idx]").forEach((tr) => {
-    tr.addEventListener("click", () => {
-      const task = rows[Number(tr.dataset.taskIdx)];
-      if (task) openTaskDrawer(task);
+  board.querySelectorAll(".k-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const t = state.tasks.find((x) => x.task_id === card.dataset.taskId && x.repo_id === card.dataset.repoId);
+      if (t) openTaskDrawer(t);
     });
   });
 }
 
-function renderCto(sc, mistakes, charts) {
-  document.getElementById("alertsBanner").innerHTML = (sc.alerts || [])
-    .map((a) => `<div class="alert-item">${esc(a.message)}</div>`)
-    .join("");
+function renderRepos(repos) {
+  const sel = document.getElementById("repoFilter");
+  sel.innerHTML = `<option value="">All Repos (${repos.length})</option>` +
+    repos.map((r) => `<option value="${esc(r.repo_id)}">${esc(r.name)}</option>`).join("");
+  if (state.repo) sel.value = state.repo;
 
-  const rolePct = sc.overview.role_attributed_pct || 0;
-  const actTaskPct = sc.overview.action_task_attributed_pct || 0;
-  document.getElementById("attributionBadge").textContent = `${sc.overview.total_events} events`;
-  document.getElementById("attributionGauges").innerHTML = `
-    <div class="gauge-card">
-      ${radialSvg(rolePct, rolePct >= 95 ? "#22c55e" : rolePct >= 60 ? "#f59e0b" : "#ef4444", 92)}
-      <div class="gauge-label">All Events Role Attributed</div>
-    </div>
-    <div class="gauge-card">
-      ${radialSvg(actTaskPct, actTaskPct >= 95 ? "#22c55e" : actTaskPct >= 60 ? "#f59e0b" : "#ef4444", 92)}
-      <div class="gauge-label">Action Events Task Attributed</div>
+  const cards = document.getElementById("repoCards");
+  cards.innerHTML = repos.map((r) => {
+    const q = r.queue_counts || {};
+    const selCls = state.repo === r.repo_id ? "selected" : "";
+    return `
+    <div class="repo-card ${selCls}" data-repo-card="${esc(r.repo_id)}">
+      <div class="repo-card-row">
+        <div>
+          <div class="repo-name">${esc(r.name)}</div>
+          <div class="repo-path mono">${esc(r.path)}</div>
+          <span class="badge badge-info">${esc(r.profile)}</span>
+          <span class="pill">${r.has_state_db ? "state.db (mode=ro)" : "JSONL / MD"}</span>
+        </div>
+        ${radialSvg(r.sellable_pct, r.sellable_pct >= 80 ? "#22c55e" : "#38bdf8", 56)}
+      </div>
+      <div class="pill-row">
+        <span class="pill">post-fix attr: ${esc(r.role_attributed_pct)}%</span>
+        <span class="pill">open: ${esc(r.open_tasks_count)}</span>
+        <span class="pill">done: ${esc(q.done || 0)}</span>
+      </div>
     </div>`;
+  }).join("");
 
-  const cats = (charts && charts.mistake_categories) || [];
-  const maxCat = Math.max(1, ...cats.map((c) => c.count));
-  const mChart = document.getElementById("mistakeChart");
-  mChart.innerHTML = cats.length
-    ? cats
-        .map((c) => {
-          const w = Math.round((c.count * 100) / maxCat);
-          const sel = state.mistakeCategoryFilter === c.category ? "selected" : "";
-          return `
-          <div class="bar-row ${sel}" data-cat="${esc(c.category)}">
-            <div class="bar-meta">
-              <b>${esc(c.category)}</b>
-              <span class="muted">${c.count} total · ${c.high_critical} high/crit</span>
-            </div>
-            <div class="bar-track"><div class="bar-fill" style="width:${w}%"></div></div>
-          </div>`;
-        })
-        .join("")
-    : `<p class="muted">Zero mistakes recorded.</p>`;
+  cards.querySelectorAll("[data-repo-card]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const rid = card.dataset.repoCard;
+      state.repo = state.repo === rid ? "" : rid;
+      refreshAll().catch(console.error);
+    });
+  });
+}
 
-  mChart.querySelectorAll("[data-cat]").forEach((row) => {
+function renderCharts(charts, ov) {
+  // 1. Tasks per Agent (Stacked Bar SVG)
+  const tpa = (charts.tasks_per_agent || []).slice(0, 8);
+  const tWrap = document.getElementById("tasksPerAgentChart");
+  if (!tpa.length) {
+    tWrap.innerHTML = `<p class="muted">No task owner data.</p>`;
+  } else {
+    const W = 520, H = tpa.length * 32 + 24, maxT = Math.max(1, ...tpa.map((x) => x.done + x.active + x.waiting + x.backlog));
+    tWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${tpa.map((r, i) => {
+      const y = i * 32 + 8, barW = 330, x0 = 140;
+      const wDone = (r.done / maxT) * barW, wAct = (r.active / maxT) * barW, wWait = (r.waiting / maxT) * barW, wBack = (r.backlog / maxT) * barW;
+      return `
+      <g style="cursor:pointer" data-chart-role="${esc(r.agent)}">
+        <text x="4" y="${y + 15}" fill="var(--text)" font-size="11" font-weight="600">${esc(agentInfo(r.agent).name.slice(0, 18))}</text>
+        <rect x="${x0}" y="${y + 3}" width="${wDone}" height="16" rx="3" fill="#22c55e"/>
+        <rect x="${x0 + wDone}" y="${y + 3}" width="${wAct}" height="16" rx="2" fill="#38bdf8"/>
+        <rect x="${x0 + wDone + wAct}" y="${y + 3}" width="${wWait}" height="16" rx="2" fill="#f59e0b"/>
+        <rect x="${x0 + wDone + wAct + wWait}" y="${y + 3}" width="${wBack}" height="16" rx="2" fill="#64748b"/>
+        <text x="${x0 + wDone + wAct + wWait + wBack + 8}" y="${y + 15}" fill="var(--muted)" font-size="10.5">${r.done + r.active + r.waiting + r.backlog}</text>
+      </g>`;
+    }).join("")}</svg>`;
+    tWrap.querySelectorAll("[data-chart-role]").forEach((g) => {
+      g.addEventListener("click", () => {
+        state.roleFilter = state.roleFilter === g.dataset.chartRole ? "" : g.dataset.chartRole;
+        rerenderInteractive();
+      });
+    });
+  }
+
+  // 2. Attribution Trend Line
+  const pre = ov.attribution?.pre_fix || {}, post = ov.attribution?.post_fix || {};
+  document.getElementById("attrSplitSummary").textContent =
+    `Before b917f48: ${pre.role_pct ?? 0}% (${pre.total ?? 0}) · After: ${post.role_pct ?? 0}% (${post.total ?? 0})`;
+  const tr = charts.attribution_trend || [];
+  const aWrap = document.getElementById("attributionTrendChart");
+  if (!tr.length) {
+    aWrap.innerHTML = `<p class="muted">No attribution trend data.</p>`;
+  } else {
+    const W = 520, H = 200, PL = 36, PB = 28, PT = 14, PR = 14, cw = W - PL - PR, ch = H - PT - PB;
+    const pts = tr.map((p, i) => {
+      const x = tr.length === 1 ? PL + cw / 2 : PL + (i * cw) / (tr.length - 1);
+      const y = PT + ch * (1 - p.role_pct / 100);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const y95 = PT + ch * 0.05;
+    aWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+      <line x1="${PL}" y1="${y95}" x2="${W - PR}" y2="${y95}" stroke="#22c55e" stroke-dasharray="4 3" stroke-opacity="0.6"/>
+      <text x="${PL - 4}" y="${y95 + 3}" text-anchor="end" fill="#22c55e" font-size="9.5">95%</text>
+      <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${pts}"/>
+      ${tr.map((p, i) => {
+        const x = tr.length === 1 ? PL + cw / 2 : PL + (i * cw) / (tr.length - 1);
+        const y = PT + ch * (1 - p.role_pct / 100);
+        return `<circle cx="${x}" cy="${y}" r="3.5" fill="#38bdf8" data-ap="${i}" style="cursor:pointer"/>`;
+      }).join("")}
+    </svg>`;
+  }
+
+  // 3. Blocks vs Overrides by Rule
+  const bvo = charts.blocks_vs_overrides || [];
+  const maxR = Math.max(1, ...bvo.map((x) => x.blocks + x.overrides));
+  const bWrap = document.getElementById("blocksOverridesChart");
+  bWrap.innerHTML = bvo.length
+    ? bvo.map((r) => `
+      <div class="bar-row ${state.ruleFilter === r.rule ? "selected" : ""}" data-rule="${esc(r.rule)}">
+        <div class="bar-meta"><b>${esc(r.rule)}</b><span class="muted">${r.blocks} blocks · ${r.overrides} overrides</span></div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${Math.round((r.blocks * 100) / maxR)}%;background:#ef4444"></div>
+          <div class="bar-fill" style="width:${Math.round((r.overrides * 100) / maxR)}%;background:#f59e0b"></div>
+        </div>
+      </div>`).join("")
+    : `<p class="muted">No blocks or overrides logged.</p>`;
+  bWrap.querySelectorAll("[data-rule]").forEach((row) => {
     row.addEventListener("click", () => {
-      const cat = row.dataset.cat;
-      state.mistakeCategoryFilter = state.mistakeCategoryFilter === cat ? "" : cat;
+      state.ruleFilter = state.ruleFilter === row.dataset.rule ? "" : row.dataset.rule;
       rerenderInteractive();
     });
   });
 
-  const scRows = (sc.scorecard || []).filter((r) => !state.roleFilter || r.agent === state.roleFilter);
-  document.getElementById("scorecardBody").innerHTML = scRows
-    .map(
-      (r) => `
-      <tr>
-        <td>${agentBadgeHtml(r.agent)}</td>
-        <td class="mono">${esc(r.model)}</td>
-        <td>${esc(r.events)}</td>
-        <td>${esc(r.action_events)}</td>
-        <td>${esc(r.approvals)}</td>
-        <td>${esc(r.changes_requested)}</td>
-        <td>${esc(r.guardrail_blocks)}</td>
-        <td>${esc(r.mistakes)} (${esc(r.high_critical_mistakes)})</td>
-        <td>${esc(r.tokens_recorded)}</td>
-        <td>$${Number(r.cost_usd || 0).toFixed(4)}</td>
-      </tr>`
-    )
-    .join("") || `<tr><td colspan="10" class="muted">No scorecard rows match.</td></tr>`;
-
-  const mRows = mistakes.filter((m) => {
-    if (state.mistakeCategoryFilter && m.category !== state.mistakeCategoryFilter) return false;
-    if (state.roleFilter && m.agent !== state.roleFilter) return false;
-    return true;
+  // 4. Mistake Categories
+  const cats = charts.mistake_categories || [];
+  const maxC = Math.max(1, ...cats.map((c) => c.count));
+  const mWrap = document.getElementById("mistakeChart");
+  mWrap.innerHTML = cats.length
+    ? cats.map((c) => `
+      <div class="bar-row ${state.mistakeCategoryFilter === c.category ? "selected" : ""}" data-cat="${esc(c.category)}">
+        <div class="bar-meta"><b>${esc(c.category)}</b><span class="muted">${c.count} total · ${c.high_critical} high/crit</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${Math.round((c.count * 100) / maxC)}%;background:linear-gradient(90deg,#f59e0b,#ef4444)"></div></div>
+      </div>`).join("")
+    : `<p class="muted">Zero mistakes recorded.</p>`;
+  mWrap.querySelectorAll("[data-cat]").forEach((row) => {
+    row.addEventListener("click", () => {
+      state.mistakeCategoryFilter = state.mistakeCategoryFilter === row.dataset.cat ? "" : row.dataset.cat;
+      rerenderInteractive();
+    });
   });
-  document.getElementById("mistakesBody").innerHTML = mRows
-    .map(
-      (m) => `
-      <tr>
-        <td class="mono">${esc(m.ts.slice(0, 19))}</td>
-        <td>${esc(m.repo)}</td>
-        <td><b>${esc(m.task_id)}</b></td>
-        <td>${agentBadgeHtml(m.agent)} <span class="muted">(${esc(m.model)})</span></td>
-        <td><span class="badge badge-info">${esc(m.category)}</span></td>
-        <td><span class="badge ${badgeClass(m.severity)}">${esc(m.severity)}</span></td>
-        <td>${esc(m.caught_by)}</td>
-        <td><div>${esc(m.description)}</div><div class="muted">Check: ${esc(m.check_added)}</div></td>
-      </tr>`
-    )
-    .join("") || `<tr><td colspan="8" class="muted">Zero matching mistakes.</td></tr>`;
 
-  document.getElementById("blocksBody").innerHTML = (sc.guardrail_blocks || [])
-    .slice(0, 50)
-    .map((b) => `<tr><td class="mono">${esc(b.ts.slice(0, 19))}</td><td>${esc(b.repo)}</td><td>${agentBadgeHtml(b.agent)}</td><td>${esc(b.summary)}</td></tr>`)
-    .join("") || `<tr><td colspan="4" class="muted">No guardrail blocks.</td></tr>`;
+  // 5. Cost per Task
+  const cpt = charts.cost_per_task || [];
+  const cWrap = document.getElementById("costPerTaskChart");
+  cWrap.innerHTML = cpt.length
+    ? cpt.slice(0, 10).map((t) => `<div class="bar-row"><div class="bar-meta"><b>${esc(t.task_id)}</b><span>${t.tokens} tok · ${t.cost_usd !== null ? `$${t.cost_usd.toFixed(4)}` : "no data"}</span></div></div>`).join("")
+    : `<div class="md-box"><span class="badge badge-warn">no data</span> <span class="muted">No claude -p --output-format json token/cost events recorded yet after owner-apply-10.</span></div>`;
 
-  document.getElementById("overridesBody").innerHTML = (sc.enforcement_overrides || [])
-    .slice(0, 50)
-    .map((o) => `<tr><td class="mono">${esc(o.ts.slice(0, 19))}</td><td>${esc(o.repo)}</td><td>${esc(o.task_id)}</td><td>${esc(o.summary)}</td></tr>`)
-    .join("") || `<tr><td colspan="4" class="muted">No owner overrides logged.</td></tr>`;
+  // 6. Hourly Velocity
+  const tl = charts.timeline || [];
+  const vWrap = document.getElementById("timelineChart");
+  if (!tl.length) {
+    vWrap.innerHTML = `<p class="muted">No timeline buckets yet.</p>`;
+  } else {
+    const W = 520, H = 200, PL = 34, PB = 30, PT = 12, PR = 10, cw = W - PL - PR, ch = H - PT - PB;
+    const maxV = Math.max(1, ...tl.map((b) => b.actions + b.blocks + b.mistakes));
+    const step = cw / tl.length, bw = Math.max(10, Math.min(24, step * 0.6));
+    vWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${tl.map((b, i) => {
+      const cx = PL + step * i + step / 2, x = cx - bw / 2;
+      const ha = (b.actions / maxV) * ch, hb = (b.blocks / maxV) * ch, hm = (b.mistakes / maxV) * ch;
+      const ya = PT + ch - ha, yb = ya - hb, ym = yb - hm;
+      return `<g class="vbar" data-vidx="${i}">
+        <rect x="${x}" y="${ya}" width="${bw}" height="${ha}" rx="2" fill="#38bdf8"/>
+        <rect x="${x}" y="${yb}" width="${bw}" height="${hb}" rx="2" fill="#f59e0b"/>
+        <rect x="${x}" y="${ym}" width="${bw}" height="${hm}" rx="2" fill="#ef4444"/>
+        ${i % Math.max(1, Math.ceil(tl.length / 5)) === 0 ? `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="9">${esc(b.bucket.slice(6))}</text>` : ""}
+      </g>`;
+    }).join("")}</svg>`;
+    vWrap.querySelectorAll(".vbar").forEach((g) => {
+      g.addEventListener("mousemove", (evt) => {
+        const b = tl[Number(g.dataset.vidx)];
+        const tt = document.getElementById("chartTooltip");
+        tt.innerHTML = `<b>${esc(b.bucket)}</b><br/>Actions: ${b.actions} · Blocks: ${b.blocks} · Mistakes: ${b.mistakes}`;
+        tt.classList.remove("hidden");
+        tt.style.left = `${Math.min(window.innerWidth - 220, evt.clientX + 12)}px`;
+        tt.style.top = `${Math.max(10, evt.clientY - 26)}px`;
+      });
+      g.addEventListener("mouseleave", () => document.getElementById("chartTooltip").classList.add("hidden"));
+    });
+  }
 }
 
-function renderActivity(repos, events) {
+function renderActivity(repos, events, mistakes, sc) {
   const visibleRepos = state.repo ? repos.filter((r) => r.repo_id === state.repo) : repos;
   const chips = [];
   visibleRepos.forEach((r) => {
+    (r.tech_reviews || []).forEach((name) => {
+      chips.push(`<button class="chip-btn" data-tr-repo="${esc(r.repo_id)}" data-tr-name="${esc(name)}">🧠 ${esc(r.name)} / tech-review / ${esc(name)}</button>`);
+    });
     (r.discussions || []).forEach((name) => {
-      chips.push(
-        `<button class="chip-btn" data-repo="${esc(r.repo_id)}" data-name="${esc(name)}">${esc(r.name)} / ${esc(name)}</button>`
-      );
+      chips.push(`<button class="chip-btn" data-disc-repo="${esc(r.repo_id)}" data-disc-name="${esc(name)}">💬 ${esc(r.name)} / ${esc(name)}</button>`);
     });
   });
   const dl = document.getElementById("discussionsList");
   dl.innerHTML = chips.join("") || `<span class="muted">No discussion threads found.</span>`;
-  dl.querySelectorAll(".chip-btn").forEach((btn) => {
-    btn.addEventListener("click", () => openDiscussionDrawer(btn.dataset.repo, btn.dataset.name));
-  });
+  dl.querySelectorAll("[data-disc-name]").forEach((b) => b.addEventListener("click", () => openDiscussionDrawer(b.dataset.discRepo, b.dataset.discName)));
+  dl.querySelectorAll("[data-tr-name]").forEach((b) => b.addEventListener("click", () => openTechReviewDrawer(b.dataset.trRepo, b.dataset.trName)));
 
-  const filteredEvents = events.filter((e) => !state.roleFilter || e.agent === state.roleFilter);
-  document.getElementById("eventsCountBadge").textContent = `${filteredEvents.length} shown`;
-  document.getElementById("eventsBody").innerHTML = filteredEvents
-    .map(
-      (e) => `
-      <tr>
-        <td class="mono">${esc(e.ts.slice(0, 19))}</td>
-        <td>${esc(e.repo)}</td>
-        <td>${agentBadgeHtml(e.agent)} <span class="muted">(${esc(e.model || "—")})</span></td>
-        <td><b>${esc(e.task_id)}</b></td>
-        <td class="mono">${esc(e.event_type)}</td>
-        <td>${esc(e.summary)}</td>
-        <td><span class="badge ${badgeClass(e.result)}">${esc(e.result)}</span></td>
-      </tr>`
-    )
-    .join("") || `<tr><td colspan="7" class="muted">No events match filter.</td></tr>`;
+  const evRows = events.filter((e) => !state.roleFilter || e.agent === state.roleFilter);
+  document.getElementById("eventsCountBadge").textContent = evRows.length;
+  document.getElementById("eventsBody").innerHTML = evRows.map((e) => `
+    <tr>
+      <td class="mono">${esc(e.ts.slice(0, 19))}</td><td>${esc(e.repo)}</td><td>${agentChip(e.agent)}</td>
+      <td><b>${esc(e.task_id)}</b></td><td class="mono">${esc(e.event_type)}</td><td>${esc(e.summary)}</td>
+      <td><span class="badge ${badgeClass(e.result)}">${esc(e.result)}</span></td>
+    </tr>`).join("") || `<tr><td colspan="7" class="muted">No events.</td></tr>`;
+
+  const mRows = mistakes.filter((m) => (!state.mistakeCategoryFilter || m.category === state.mistakeCategoryFilter) && (!state.roleFilter || m.agent === state.roleFilter));
+  document.getElementById("mistakesCountBadge").textContent = mRows.length;
+  document.getElementById("mistakesBody").innerHTML = mRows.map((m) => `
+    <tr>
+      <td class="mono">${esc(m.ts.slice(0, 19))}</td><td>${esc(m.repo)}</td><td><b>${esc(m.task_id)}</b></td>
+      <td>${agentChip(m.agent)}</td><td><span class="badge badge-info">${esc(m.category)}</span></td>
+      <td><span class="badge ${badgeClass(m.severity)}">${esc(m.severity)}</span></td>
+      <td>${esc(m.description)}<div class="muted">Check: ${esc(m.check_added)}</div></td>
+    </tr>`).join("") || `<tr><td colspan="7" class="muted">No mistakes.</td></tr>`;
+
+  document.getElementById("blocksCountBadge").textContent = (sc.guardrail_blocks || []).length;
+  document.getElementById("blocksBody").innerHTML = (sc.guardrail_blocks || []).slice(0, 50).map((b) => `
+    <tr><td class="mono">${esc(b.ts.slice(0, 19))}</td><td>${esc(b.repo)}</td><td>${agentChip(b.agent)}</td><td>${esc(b.summary)}</td></tr>`).join("");
+
+  document.getElementById("overridesCountBadge").textContent = (sc.enforcement_overrides || []).length;
+  document.getElementById("overridesBody").innerHTML = (sc.enforcement_overrides || []).slice(0, 50).map((o) => `
+    <tr><td class="mono">${esc(o.ts.slice(0, 19))}</td><td>${esc(o.repo)}</td><td><b>${esc(o.task_id)}</b></td><td>${esc(o.summary)}</td></tr>`).join("");
+}
+
+async function openAgentDrawer(role, model) {
+  const a = agentInfo(role);
+  const dr = document.getElementById("drawer");
+  document.getElementById("drawerTitle").textContent = `${a.icon} ${a.name}`;
+  document.getElementById("drawerMeta").textContent = `Model: ${model || "mixed"} · Read-only inspector`;
+
+  const agentTasks = state.tasks.filter((t) => (t.owner_agent || "").toLowerCase() === role.toLowerCase());
+  const agentMistakes = state.mistakes.filter((m) => (m.agent || "").toLowerCase() === role.toLowerCase());
+  const agentEvents = state.events.filter((e) => (e.agent || "").toLowerCase() === role.toLowerCase()).slice(0, 20);
+
+  let coachingHtml = `<p class="muted">No coaching note found for ${esc(role)}.</p>`;
+  for (const r of state.overview.repos || []) {
+    try {
+      const c = await fetchJson(`/api/coaching?repo=${encodeURIComponent(r.repo_id)}&role=${encodeURIComponent(role)}`);
+      if (c.content) { coachingHtml = `<div class="md-box">${renderMarkdownSafe(c.content)}</div>`; break; }
+    } catch {}
+  }
+
+  document.getElementById("drawerBody").innerHTML = `
+    <h4>CTO Coaching Note</h4>
+    ${coachingHtml}
+    <h4>Mistakes (${agentMistakes.length})</h4>
+    <div class="md-box">${agentMistakes.map((m) => `<div><span class="badge ${badgeClass(m.severity)}">${esc(m.severity)}</span> <b>${esc(m.category)}</b> (${esc(m.task_id)}): ${esc(m.description)}</div>`).join("") || '<span class="muted">None</span>'}</div>
+    <h4>Assigned Tasks (${agentTasks.length})</h4>
+    <div class="md-box">${agentTasks.slice(0, 12).map((t) => `<div><b>${esc(t.task_id)}</b> [${esc(t.status)}] — ${esc(t.title)}</div>`).join("") || '<span class="muted">None</span>'}</div>
+    <h4>Recent Events (${agentEvents.length})</h4>
+    <div class="md-box">${agentEvents.map((e) => `<div class="mono">${esc(e.ts.slice(0, 19))} · ${esc(e.event_type)} · ${esc(e.summary)}</div>`).join("") || '<span class="muted">No non-hook events</span>'}</div>
+  `;
+  dr.classList.add("open");
+  dr.setAttribute("aria-hidden", "false");
 }
 
 async function openTaskDrawer(task) {
   const dr = document.getElementById("drawer");
   document.getElementById("drawerTitle").textContent = `${task.repo} · ${task.task_id}`;
-  document.getElementById("drawerMeta").textContent = `${task.status} · Risk: ${task.risk} · Claimed: ${task.claimed_by}`;
+  document.getElementById("drawerMeta").textContent = `${task.status} · Risk: ${task.risk} · Age: ${task.age_label} · Review rounds: ${task.review_rounds}`;
   let discHtml = `<p class="muted">No discussion file recorded yet.</p>`;
   if (task.has_discussion && task.discussion_name) {
     try {
       const d = await fetchJson(`/api/discussion?repo=${encodeURIComponent(task.repo_id)}&name=${encodeURIComponent(task.discussion_name)}`);
       discHtml = `<h4>Discussion (${esc(task.discussion_name)})</h4><div class="md-box">${renderMarkdownSafe(d.content)}</div>`;
-    } catch {
-      discHtml = `<p class="muted">Unable to load discussion file.</p>`;
-    }
+    } catch {}
   }
+  const taskEvents = state.events.filter((e) => e.task_id === task.task_id && e.repo_id === task.repo_id).slice(0, 15);
+  const prAction = task.pr_url ? `<a class="btn btn-xs btn-primary" href="${esc(task.pr_url)}" target="_blank" rel="noopener">Review on GitHub ↗</a>` : "";
+  const tokLabel = task.tokens_recorded !== null ? `${task.tokens_recorded} tok ($${Number(task.cost_usd || 0).toFixed(4)})` : "no data";
+
   document.getElementById("drawerBody").innerHTML = `
-    <div class="md-box">
-      <div><b>Expected outcome:</b> ${esc(task.expected_outcome || "—")}</div>
-      <div style="margin-top:6px"><b>Outcome result:</b> <span class="badge ${badgeClass(task.outcome_result)}">${esc(task.outcome_result)}</span></div>
+    <div class="md-box" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <div><b>Expected outcome:</b> ${esc(task.expected_outcome || "—")}<br/><b>Result:</b> <span class="badge ${badgeClass(task.outcome_result)}">${esc(task.outcome_result)}</span> · <b>Tokens:</b> ${esc(tokLabel)}</div>
+      <div style="display:flex;gap:6px">${prAction}<button class="btn btn-xs" id="copyOwnerCmdBtn">Copy Owner Cmd</button></div>
     </div>
-    <h4>Task Brief</h4>
+    <h4>Task Brief &amp; Evidence</h4>
     <div class="md-box">${renderMarkdownSafe(task.body)}</div>
     ${discHtml}
+    <h4>Task Events (${taskEvents.length})</h4>
+    <div class="md-box">${taskEvents.map((e) => `<div class="mono">${esc(e.ts.slice(0, 19))} · ${esc(e.agent)} · ${esc(e.event_type)} · ${esc(e.summary)}</div>`).join("") || '<span class="muted">None</span>'}</div>
   `;
+  document.getElementById("copyOwnerCmdBtn")?.addEventListener("click", () => {
+    navigator.clipboard?.writeText(`scripts/agents/review-task ${task.task_id}`);
+    showToast(`Copied: scripts/agents/review-task ${task.task_id}`);
+  });
   dr.classList.add("open");
   dr.setAttribute("aria-hidden", "false");
 }
@@ -639,15 +682,30 @@ async function openDiscussionDrawer(repoId, name) {
   dr.setAttribute("aria-hidden", "false");
 }
 
+async function openTechReviewDrawer(repoId, name) {
+  const dr = document.getElementById("drawer");
+  document.getElementById("drawerTitle").textContent = `🧠 CTO Review · ${name}`;
+  document.getElementById("drawerMeta").textContent = `${repoId} · logs/tech-review/${name}`;
+  try {
+    const d = await fetchJson(`/api/tech-review?repo=${encodeURIComponent(repoId)}&name=${encodeURIComponent(name)}`);
+    document.getElementById("drawerBody").innerHTML = `<div class="md-box">${renderMarkdownSafe(d.content)}</div>`;
+  } catch {
+    document.getElementById("drawerBody").innerHTML = `<p class="muted">Failed to load tech review.</p>`;
+  }
+  dr.classList.add("open");
+  dr.setAttribute("aria-hidden", "false");
+}
+
 function rerenderInteractive() {
   if (!state.overview || !state.scorecard) return;
+  syncUrl();
   renderActiveFilters();
-  renderPipelineFlow(state.overview.charts.pipeline_stages);
-  renderOrgFlow(state.overview.charts.role_nodes);
-  renderTimelineChart(state.overview.charts.timeline);
-  renderTasks();
-  renderCto(state.scorecard, state.mistakes, state.overview.charts);
-  renderActivity(state.overview.repos || [], state.events);
+  renderAttention(state.overview.attention || []);
+  renderKpis(state.overview.overview, state.overview.charts);
+  renderAgentCards(state.scorecard);
+  renderKanban();
+  renderCharts(state.overview.charts, state.overview.overview);
+  renderActivity(state.overview.repos || [], state.events, state.mistakes, state.scorecard);
 }
 
 async function refreshAll() {
@@ -665,39 +723,16 @@ async function refreshAll() {
   state.scorecard = sc;
   state.mistakes = mData.mistakes || [];
   state.events = evData.events || [];
-
-  renderKpis(ov.overview);
   renderRepos(ov.repos || []);
   rerenderInteractive();
   document.getElementById("lastUpdated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
 }
 
-document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
-    state.activeTab = btn.dataset.tab;
-  });
-});
-
-document.getElementById("repoFilter").addEventListener("change", (e) => {
-  state.repo = e.target.value;
-  refreshAll().catch(console.error);
-});
-document.getElementById("taskStatusFilter").addEventListener("change", (e) => {
-  state.stageFilter = e.target.value;
-  rerenderInteractive();
-});
-document.getElementById("taskRiskFilter").addEventListener("change", renderTasks);
-document.getElementById("taskSearch").addEventListener("input", renderTasks);
-document.getElementById("clearRoleFilterBtn").addEventListener("click", () => { state.roleFilter = ""; rerenderInteractive(); });
-document.getElementById("clearCatFilterBtn").addEventListener("click", () => { state.mistakeCategoryFilter = ""; rerenderInteractive(); });
-document.getElementById("showHooksToggle").addEventListener("change", (e) => {
-  state.showHooks = e.target.checked;
-  refreshAll().catch(console.error);
-});
+document.querySelectorAll(".tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+document.getElementById("repoFilter").addEventListener("change", (e) => { state.repo = e.target.value; refreshAll().catch(console.error); });
+document.getElementById("taskRiskFilter").addEventListener("change", renderKanban);
+document.getElementById("taskSearch").addEventListener("input", (e) => { state.search = e.target.value; syncUrl(); renderKanban(); });
+document.getElementById("showHooksToggle").addEventListener("change", (e) => { state.showHooks = e.target.checked; refreshAll().catch(console.error); });
 document.getElementById("refreshBtn").addEventListener("click", () => refreshAll().catch(console.error));
 document.getElementById("themeBtn").addEventListener("click", () => {
   const html = document.documentElement;
@@ -706,26 +741,14 @@ document.getElementById("themeBtn").addEventListener("click", () => {
   document.getElementById("themeBtn").textContent = next === "dark" ? "Light" : "Dark";
 });
 document.getElementById("drawerClose").addEventListener("click", () => {
-  const dr = document.getElementById("drawer");
-  dr.classList.remove("open");
-  dr.setAttribute("aria-hidden", "true");
+  document.getElementById("drawer").classList.remove("open");
+  document.getElementById("drawer").setAttribute("aria-hidden", "true");
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "/" && document.activeElement?.tagName !== "INPUT") {
-    e.preventDefault();
-    document.getElementById("taskSearch").focus();
-  } else if (e.key === "Escape") {
-    const dr = document.getElementById("drawer");
-    dr.classList.remove("open");
-    dr.setAttribute("aria-hidden", "true");
-  }
+  if (e.key === "/" && document.activeElement?.tagName !== "INPUT") { e.preventDefault(); document.getElementById("taskSearch").focus(); }
+  else if (e.key === "Escape") { document.getElementById("drawer").classList.remove("open"); }
 });
 
-refreshAll().catch((err) => {
-  document.getElementById("lastUpdated").textContent = `Error: ${err.message}`;
-});
-setInterval(() => {
-  if (document.getElementById("autoRefresh").checked) {
-    refreshAll().catch(console.error);
-  }
-}, 15000);
+restoreFromUrl();
+refreshAll().catch((err) => { document.getElementById("lastUpdated").textContent = `Error: ${err.message}`; });
+setInterval(() => { if (document.getElementById("autoRefresh").checked) refreshAll().catch(console.error); }, 15000);

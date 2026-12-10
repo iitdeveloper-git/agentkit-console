@@ -194,12 +194,20 @@ def test_multi_repo_api_hook_filter_scorecard_and_security(tmp_path: Path) -> No
     assert tasks[0]["expected_outcome"] == "CEO sees all tasks cleanly"
     assert tasks[0]["outcome_result"] == "pending"
 
-    # Scorecard aggregation
-    sc = client.get("/api/scorecard").json()["scorecard"]
+    # Reviewer has recorded tokens/cost; builder has NO token data -> must be None ("no data"), not 0/$0
+    sc_data = client.get("/api/scorecard").json()
+    sc = sc_data["scorecard"]
     reviewer_row = next(r for r in sc if r["agent"] == "reviewer")
     assert reviewer_row["approvals"] == 1
     assert reviewer_row["tokens_recorded"] == 150
     assert reviewer_row["cost_usd"] == 0.0125
+    builder_row = next(r for r in sc if r["agent"] == "builder")
+    assert builder_row["tokens_recorded"] is None
+    assert builder_row["cost_usd"] is None
+
+    # Coaching & path traversal checks
+    assert client.get("/api/coaching?repo=alpha&role=builder").status_code == 200
+    assert client.get("/api/tech-review?repo=alpha&name=../ecosystem.yaml").status_code == 400
 
     # Discussion reader + path traversal prevention
     disc = client.get("/api/discussion?repo=alpha&name=TASK-101.md")
@@ -208,6 +216,52 @@ def test_multi_repo_api_hook_filter_scorecard_and_security(tmp_path: Path) -> No
 
     assert client.get("/api/discussion?repo=alpha&name=../ecosystem.yaml").status_code == 400
     assert client.get("/api/discussion?repo=unknown&name=TASK-101.md").status_code == 404
+
+
+def test_system_grouping_owner_override_attribution_and_pre_post_split(tmp_path: Path) -> None:
+    repo = tmp_path / "sysrepo"
+    (repo / "logs").mkdir(parents=True)
+    events = [
+        {
+            "event_id": "pre-1",
+            "ts": "2026-12-10T18:00:00Z",
+            "agent": "unknown",
+            "task_id": "unassigned",
+            "event_type": "hook_posttooluse",
+            "summary": "PostToolUse",
+        },
+        {
+            "event_id": "post-1",
+            "ts": "2026-12-10T22:20:00Z",
+            "agent": "orchestrator",
+            "task_id": "unassigned",
+            "event_type": "hook_posttooluse",
+            "summary": "PostToolUse",
+        },
+        {
+            "event_id": "post-2",
+            "ts": "2026-12-10T22:25:00Z",
+            "agent": "unknown",
+            "task_id": "owner-apply-10",
+            "event_type": "enforcement_override",
+            "summary": "AGENT_ENFORCEMENT_APPROVED=1 used by ravi on scripts/agents/log-event",
+        },
+    ]
+    (repo / "logs" / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+    client = TestClient(create_app([repo]))
+    ov = client.get("/api/overview").json()["overview"]
+    assert ov["attribution"]["pre_fix"]["role_pct"] == 0.0
+    assert ov["attribution"]["post_fix"]["role_pct"] == 100.0
+    assert ov["has_token_data"] is False
+    assert ov["cost_usd"] is None
+
+    sc = client.get("/api/scorecard").json()
+    agent_names = {r["agent"] for r in sc["scorecard"]}
+    sys_names = {r["agent"] for r in sc["system_scorecard"]}
+    assert "owner" in agent_names
+    assert "orchestrator" in sys_names
+    assert "orchestrator" not in agent_names
 
 
 def test_owner_name_in_ecosystem_yaml_not_mistaken_for_project_name(tmp_path: Path) -> None:
