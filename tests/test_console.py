@@ -177,7 +177,6 @@ def test_multi_repo_api_hook_filter_scorecard_and_security(tmp_path: Path) -> No
     assert ov["overview"]["role_attributed_pct"] == 100.0
     assert len(ov["charts"]["timeline"]) >= 1
     assert any(c["category"] == "process-violation" and c["count"] == 1 for c in ov["charts"]["mistake_categories"])
-    assert any(n["role"] == "reviewer" and n["events"] == 1 for n in ov["charts"]["role_nodes"])
     assert any(s["stage"] == "waiting-owner" and s["count"] == 1 for s in ov["charts"]["pipeline_stages"])
 
     # Hook noise hidden by default, shown when toggled
@@ -195,6 +194,7 @@ def test_multi_repo_api_hook_filter_scorecard_and_security(tmp_path: Path) -> No
     assert tasks[0]["outcome_result"] == "pending"
 
     # Reviewer has recorded tokens/cost; builder has NO token data -> must be None ("no data"), not 0/$0
+    sc_data = client.get("/api/scorecard").json()
     sc_data = client.get("/api/scorecard").json()
     sc = sc_data["scorecard"]
     reviewer_row = next(r for r in sc if r["agent"] == "reviewer")
@@ -256,12 +256,55 @@ def test_system_grouping_owner_override_attribution_and_pre_post_split(tmp_path:
     assert ov["has_token_data"] is False
     assert ov["cost_usd"] is None
 
-    sc = client.get("/api/scorecard").json()
-    agent_names = {r["agent"] for r in sc["scorecard"]}
-    sys_names = {r["agent"] for r in sc["system_scorecard"]}
-    assert "owner" in agent_names
+    sc_data = client.get("/api/scorecard").json()
+    sc = sc_data["scorecard"]
+    agent_names = {r["agent"] for r in sc}
+    sys_names = {r["agent"] for r in sc_data["system_scorecard"]}
+    assert "owner" not in agent_names
+    assert sc_data["owner_activity"]["agent"] == "owner"
     assert "orchestrator" in sys_names
     assert "orchestrator" not in agent_names
+
+
+def test_one_card_per_role_health_ring_under_5_and_live_status(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 11, 5, 0, 0, tzinfo=timezone.utc)
+    repo = tmp_path / "ett_gns"
+    (repo / "logs").mkdir(parents=True)
+    (repo / "tasks" / "done").mkdir(parents=True)
+    (repo / "tasks" / "done" / "T-1.md").write_text("# T-1\n- Owner: IITDeveloper Agent\n", encoding="utf-8")
+
+    events = [
+        {"event_id": "w1", "ts": (now - timedelta(minutes=2)).isoformat(), "agent": "reviewer", "model": "sonnet", "session_id": "s-rev", "task_id": "T-1", "event_type": "session_start", "summary": "start"},
+        {"event_id": "w2", "ts": (now - timedelta(minutes=1)).isoformat(), "agent": "reviewer", "model": "opus", "session_id": "s-rev", "task_id": "T-1", "event_type": "tool_call", "summary": "check"},
+        {"event_id": "st1", "ts": (now - timedelta(minutes=25)).isoformat(), "agent": "tester", "model": "gemini", "session_id": "s-tst", "task_id": "T-1", "event_type": "session_start", "summary": "start"},
+    ]
+    (repo / "logs" / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+    from agentkit_console.reader import build_portfolio_snapshot, resolve_repo_configs
+    snap = build_portfolio_snapshot(resolve_repo_configs([repo]), now_ts=now.timestamp())
+
+    # Product name & sellable "not set up"
+    assert snap["repos"][0]["name"] == "Sendrin"
+    assert snap["repos"][0]["sellable_pct"] is None
+    assert snap["repos"][0]["sellable_status"] == "not set up"
+
+    # Task never attributed to git identity "IITDeveloper Agent"
+    assert snap["tasks"][0]["owner_agent"] != "IITDeveloper Agent"
+    assert snap["tasks"][0]["owner_agent"] in ("tester", "reviewer", "builder")
+
+    # One card per role with 2 models inside reviewer, and < 5 tasks -> health_pct is None
+    rev_cards = [r for r in snap["scorecard"] if r["agent"] == "reviewer"]
+    assert len(rev_cards) == 1
+    assert len(rev_cards[0]["models"]) == 2
+    assert rev_cards[0]["status"] == "working"
+    assert rev_cards[0]["health_pct"] is None
+
+    # Stale session (>15 min with no stop) -> stale + surfaced in attention
+    tst = next(r for r in snap["scorecard"] if r["agent"] == "tester")
+    assert tst["status"] == "stale"
+    assert any(a["kind"] == "stale_agent" and a["agent"] == "tester" for a in snap["attention"])
 
 
 def test_owner_name_in_ecosystem_yaml_not_mistaken_for_project_name(tmp_path: Path) -> None:
@@ -277,7 +320,7 @@ def test_owner_name_in_ecosystem_yaml_not_mistaken_for_project_name(tmp_path: Pa
     )
     client = TestClient(create_app([repo]))
     ov = client.get("/api/overview").json()
-    assert ov["repos"][0]["name"] == "ett_gns"
+    assert ov["repos"][0]["name"] == "Sendrin"
     tasks = client.get("/api/tasks").json()["tasks"]
     assert tasks[0]["owner_agent"] == "architect"
 

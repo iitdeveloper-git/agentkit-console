@@ -3,240 +3,277 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AgentKit Console v2 — AI Engineering Control Plane</title>
+  <title>AgentKit Console</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/vendor/lucide.min.js"></script>
+  <script src="/static/vendor/echarts.min.js"></script>
 </head>
 <body>
-  <div class="aurora-bg" aria-hidden="true"></div>
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">AK</div>
-      <div>
-        <div class="brand-title-row">
-          <h1>AgentKit Console</h1>
-          <span class="live-pill"><span class="live-dot"></span> LIVE</span>
-          <span class="badge badge-ro" title="Opens .agentkit/state.db with ?mode=ro and exposes GET routes only">READ-ONLY SQLITE</span>
-        </div>
-        <p class="subtitle">Visual AI Engineering Control Plane · Kanban · Agent Health · Read-Only</p>
-      </div>
-    </div>
-    <div class="controls">
-      <label class="ctrl-label">
-        Repo
-        <select id="repoFilter"></select>
-      </label>
-      <label class="toggle-chip">
-        <input type="checkbox" id="autoRefresh" checked />
-        Live (15s)
-      </label>
-      <button id="themeBtn" class="btn" title="Toggle light/dark theme">Light</button>
-      <button id="refreshBtn" class="btn btn-primary">Refresh</button>
-    </div>
-  </header>
-
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview">Control Plane</button>
-    <button class="tab" data-tab="charts">Charts &amp; Governance</button>
-    <button class="tab" data-tab="activity">Activity Logs</button>
-    <div id="activeFiltersBar" class="active-filters"></div>
-  </nav>
-
-  <main class="container">
-    <!-- Needs Attention Strip -->
-    <section id="attentionStrip" class="attention-strip glass"></section>
-
-    <!-- 5 KPI Tiles with Sparklines -->
-    <section id="kpiStrip" class="kpi-grid"></section>
-
-    <!-- TAB 1: Control Plane (Agent Cards + Kanban + Repos) -->
-    <section id="tab-overview" class="tab-panel active">
-      <div class="panel glass">
-        <div class="panel-head">
-          <div>
-            <h2>Agent Team</h2>
-            <span class="muted">Click any agent card for timeline, tasks, mistakes &amp; CTO coaching note</span>
-          </div>
-          <span class="muted" id="lastUpdated">Loading...</span>
-        </div>
-        <div id="agentCardsGrid" class="agent-cards-grid"></div>
-        <div class="system-strip-wrap">
-          <div class="system-strip-title">System &amp; Runtime Telemetry (excluded from agent scorecards)</div>
-          <div id="systemStrip" class="system-strip"></div>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-logo">AK</div>
+        <div>
+          <div class="brand-name">AgentKit Console</div>
+          <div class="brand-sub">AI Team Control Plane</div>
         </div>
       </div>
 
-      <div class="panel glass">
-        <div class="panel-head">
-          <div>
-            <h2>Task Kanban Board</h2>
-            <span class="muted">Click any card for brief, expected outcome, evidence, review rounds &amp; PR link</span>
-          </div>
-          <div class="filters">
-            <select id="taskRiskFilter">
-              <option value="">All Risks</option>
-              <option value="high">High</option>
-              <option value="med">Med</option>
-              <option value="medium">Medium</option>
-              <option value="low">Low</option>
-            </select>
-            <input type="search" id="taskSearch" placeholder="Search task ID, title, owner (press /)" />
-          </div>
-        </div>
-        <div id="kanbanBoard" class="kanban-board"></div>
+      <nav class="nav-list" aria-label="Primary Navigation">
+        <button class="nav-item active" data-view="overview"><i data-lucide="layout-dashboard"></i><span>Overview</span></button>
+        <button class="nav-item" data-view="agents"><i data-lucide="users"></i><span>Agents</span></button>
+        <button class="nav-item" data-view="tasks"><i data-lucide="kanban"></i><span>Tasks</span></button>
+        <button class="nav-item" data-view="quality"><i data-lucide="bar-chart-3"></i><span>Quality</span></button>
+        <button class="nav-item" data-view="activity"><i data-lucide="activity"></i><span>Activity</span></button>
+        <button class="nav-item" data-view="projects"><i data-lucide="folder-git-2"></i><span>Projects</span></button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <span class="ro-pill"><i data-lucide="lock" style="width:12px;height:12px"></i> Read-only · GitHub approvals</span>
+        <span class="muted" id="lastUpdated">Loading...</span>
       </div>
+    </aside>
 
-      <div class="panel glass">
-        <div class="panel-head">
-          <h2>Repositories &amp; Sellable Readiness</h2>
-          <span class="muted">Click a repo card to scope the console</span>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuBtn" class="btn menu-btn" aria-label="Toggle Menu"><i data-lucide="menu"></i></button>
+          <button id="cmdTrigger" class="search-trigger">
+            <i data-lucide="search" style="width:14px;height:14px"></i>
+            <span>Jump to task or agent...</span>
+            <span class="kbd">⌘K</span>
+          </button>
+          <select id="repoFilter" aria-label="Filter by Project"></select>
         </div>
-        <div id="repoCards" class="repo-grid"></div>
-      </div>
-    </section>
-
-    <!-- TAB 2: Charts & Governance -->
-    <section id="tab-charts" class="tab-panel">
-      <div class="charts-grid">
-        <div class="panel glass" id="chart-tasks-agent">
-          <div class="panel-head">
-            <div>
-              <h2>Tasks per Agent</h2>
-              <span class="muted">Stacked by done / active / waiting / backlog (click to filter)</span>
-            </div>
-          </div>
-          <div id="tasksPerAgentChart" class="svg-wrap"></div>
-        </div>
-
-        <div class="panel glass" id="chart-attribution">
-          <div class="panel-head">
-            <div>
-              <h2>Attribution % Trend</h2>
-              <span class="muted" id="attrSplitSummary">Before vs After b917f48</span>
-            </div>
-          </div>
-          <div id="attributionTrendChart" class="svg-wrap"></div>
-        </div>
-
-        <div class="panel glass" id="chart-blocks-overrides">
-          <div class="panel-head">
-            <div>
-              <h2>Guardrail Blocks vs Owner Overrides by Rule</h2>
-              <span class="muted">Click a rule bar to inspect matching events</span>
-            </div>
-          </div>
-          <div id="blocksOverridesChart" class="bar-chart"></div>
-        </div>
-
-        <div class="panel glass" id="chart-mistakes">
-          <div class="panel-head">
-            <div>
-              <h2>Mistakes by Category</h2>
-              <span class="muted">Click a category to filter</span>
-            </div>
-          </div>
-          <div id="mistakeChart" class="bar-chart"></div>
-        </div>
-
-        <div class="panel glass" id="chart-cost">
-          <div class="panel-head">
-            <div>
-              <h2>Tokens &amp; Cost per Task</h2>
-              <span class="muted">Recorded claude -p / session usage (shows "no data" when missing)</span>
-            </div>
-          </div>
-          <div id="costPerTaskChart" class="svg-wrap"></div>
-        </div>
-
-        <div class="panel glass" id="chart-velocity">
-          <div class="panel-head">
-            <div>
-              <h2>Hourly Action &amp; Guardrail Velocity</h2>
-              <span class="muted">Hover bars for detailed breakdown</span>
-            </div>
-          </div>
-          <div id="timelineChart" class="svg-wrap"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 3: Activity Logs (Collapsed by default) -->
-    <section id="tab-activity" class="tab-panel">
-      <div class="panel glass">
-        <div class="panel-head">
-          <h2>Discussions &amp; CTO Tech Reviews</h2>
-          <span class="muted">Click any chip to open in the inspector drawer</span>
-        </div>
-        <div id="discussionsList" class="disc-chips"></div>
-      </div>
-
-      <details class="panel glass collapse-panel">
-        <summary class="collapse-summary">
-          <span>Raw Event Timeline (<span id="eventsCountBadge">0</span>)</span>
-          <label class="toggle-chip" onclick="event.stopPropagation()">
-            <input type="checkbox" id="showHooksToggle" />
-            Include hook telemetry (PostToolUse / SessionStop)
+        <div class="topbar-right">
+          <label class="toggle-chip" title="Show paths, SQLite status, .md names and raw counters">
+            <input type="checkbox" id="techDetailsToggle" />
+            <span>Technical details</span>
           </label>
-        </summary>
-        <div class="table-wrap" style="margin-top:12px">
-          <table class="mobile-cards-table">
-            <thead>
-              <tr><th>Time</th><th>Repo</th><th>Agent</th><th>Task</th><th>Type</th><th>Summary</th><th>Result</th></tr>
-            </thead>
-            <tbody id="eventsBody"></tbody>
-          </table>
+          <label class="toggle-chip">
+            <input type="checkbox" id="autoRefresh" checked />
+            <span>Live (15s)</span>
+          </label>
+          <button id="themeBtn" class="btn" aria-label="Toggle Theme"><i data-lucide="sun"></i><span>Light</span></button>
+          <button id="refreshBtn" class="btn btn-primary"><i data-lucide="refresh-cw"></i><span>Refresh</span></button>
         </div>
-      </details>
+      </header>
 
-      <details class="panel glass collapse-panel">
-        <summary class="collapse-summary">
-          <span>Raw Mistake Ledger (<span id="mistakesCountBadge">0</span>)</span>
-        </summary>
-        <div class="table-wrap" style="margin-top:12px">
-          <table class="mobile-cards-table">
-            <thead>
-              <tr><th>Time</th><th>Repo</th><th>Task</th><th>Agent</th><th>Category</th><th>Severity</th><th>Description &amp; Check</th></tr>
-            </thead>
-            <tbody id="mistakesBody"></tbody>
-          </table>
-        </div>
-      </details>
+      <div id="activeFiltersBar" class="active-filters hidden"></div>
 
-      <details class="panel glass collapse-panel">
-        <summary class="collapse-summary">
-          <span>Guardrail Blocks (<span id="blocksCountBadge">0</span>) &amp; Owner Overrides (<span id="overridesCountBadge">0</span>)</span>
-        </summary>
-        <div class="split-grid" style="margin-top:12px">
-          <div class="table-wrap">
-            <table class="mobile-cards-table">
-              <thead><tr><th>Time</th><th>Repo</th><th>Agent</th><th>Block Reason</th></tr></thead>
-              <tbody id="blocksBody"></tbody>
-            </table>
+      <main class="main-content">
+        <!-- Global KPI Strip -->
+        <section id="kpiStrip" class="kpi-grid">
+          <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+        </section>
+
+        <!-- VIEW: OVERVIEW (Bento Grid) -->
+        <section id="view-overview" class="view-section active">
+          <div class="bento-grid">
+            <div class="panel span-8">
+              <div class="panel-head">
+                <div>
+                  <h2>Needs Attention</h2>
+                  <span class="muted">Decisions waiting for you, active issues, and latest CTO review</span>
+                </div>
+              </div>
+              <div id="attentionList" class="attention-grid"></div>
+            </div>
+
+            <div class="panel span-4">
+              <div class="panel-head">
+                <div>
+                  <h2>Owner Actions</h2>
+                  <span class="muted">Direct owner approvals &amp; enforcement runs</span>
+                </div>
+              </div>
+              <div id="ownerPanel"></div>
+            </div>
+
+            <div class="panel span-6">
+              <div class="panel-head">
+                <div>
+                  <h2>Tasks per Agent</h2>
+                  <span class="muted">Click any bar to filter tasks &amp; metrics</span>
+                </div>
+              </div>
+              <div id="chartOverviewTasks" class="echart-box"></div>
+            </div>
+
+            <div class="panel span-6">
+              <div class="panel-head">
+                <div>
+                  <h2>Tracking Quality Trend</h2>
+                  <span class="muted" id="attrHeadlineSub">Before vs after fix</span>
+                </div>
+              </div>
+              <div id="chartOverviewAttr" class="echart-box"></div>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="mobile-cards-table">
-              <thead><tr><th>Time</th><th>Repo</th><th>Task</th><th>Override</th></tr></thead>
-              <tbody id="overridesBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </details>
-    </section>
-  </main>
+        </section>
 
+        <!-- VIEW: AGENTS -->
+        <section id="view-agents" class="view-section">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Agent Team</h2>
+                <span class="muted">One card per role with model rows inside · Click for timeline, mistakes &amp; coaching</span>
+              </div>
+              <div id="agentStatusBar" class="pill-strip"></div>
+            </div>
+            <div id="agentsGrid" class="agents-grid"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>System &amp; Runtime</h2>
+                <span class="muted">Automated hooks, loops, and orchestrator telemetry (excluded from agent scorecards)</span>
+              </div>
+            </div>
+            <div id="systemStrip" class="pill-strip"></div>
+          </div>
+        </section>
+
+        <!-- VIEW: TASKS (Kanban) -->
+        <section id="view-tasks" class="view-section">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Task Board</h2>
+                <span class="muted">Click any card for brief, expected outcome, review rounds &amp; GitHub PR link</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <select id="taskRiskFilter">
+                  <option value="">All Risks</option>
+                  <option value="high">High</option>
+                  <option value="med">Med</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+                <input type="search" id="taskSearch" placeholder="Filter tasks..." />
+              </div>
+            </div>
+            <div id="kanbanBoard" class="kanban-board"></div>
+          </div>
+        </section>
+
+        <!-- VIEW: QUALITY (ECharts Analytics) -->
+        <section id="view-quality" class="view-section">
+          <div class="bento-grid">
+            <div class="panel span-6">
+              <div class="panel-head"><h2>Mistakes by Category</h2><span class="muted">Click a bar to filter</span></div>
+              <div id="chartMistakes" class="echart-box"></div>
+            </div>
+            <div class="panel span-6">
+              <div class="panel-head"><h2>Guardrail Blocks vs Owner Overrides</h2><span class="muted">Click a rule to filter</span></div>
+              <div id="chartRules" class="echart-box"></div>
+            </div>
+            <div class="panel span-6">
+              <div class="panel-head"><h2>Hourly Activity &amp; Guardrail Velocity</h2><span class="muted">Actions, blocks &amp; mistakes</span></div>
+              <div id="chartVelocity" class="echart-box"></div>
+            </div>
+            <div class="panel span-6">
+              <div class="panel-head"><h2>Cost per Task</h2><span class="muted">Recorded token/cost runs</span></div>
+              <div id="chartCost" class="echart-box"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: ACTIVITY (Collapsed raw tables by default) -->
+        <section id="view-activity" class="view-section">
+          <div class="panel">
+            <div class="panel-head"><h2>Discussions &amp; CTO Reviews</h2></div>
+            <div id="discussionsList" class="pill-strip"></div>
+          </div>
+
+          <details class="panel">
+            <summary class="collapse-summary">
+              <span>Raw Event Timeline (<span id="eventsCountBadge" class="num">0</span>)</span>
+              <label class="toggle-chip" onclick="event.stopPropagation()">
+                <input type="checkbox" id="showHooksToggle" />
+                <span>Include hook telemetry</span>
+              </label>
+            </summary>
+            <div class="table-wrap" style="margin-top:12px">
+              <table class="mobile-cards-table">
+                <thead><tr><th>Time</th><th>Project</th><th>Agent</th><th>Task</th><th>Type</th><th>Summary</th><th>Result</th></tr></thead>
+                <tbody id="eventsBody"></tbody>
+              </table>
+            </div>
+          </details>
+
+          <details class="panel">
+            <summary class="collapse-summary">
+              <span>Mistake Ledger (<span id="mistakesCountBadge" class="num">0</span>)</span>
+            </summary>
+            <div class="table-wrap" style="margin-top:12px">
+              <table class="mobile-cards-table">
+                <thead><tr><th>Time</th><th>Project</th><th>Task</th><th>Agent</th><th>Category</th><th>Severity</th><th>Description &amp; Check</th></tr></thead>
+                <tbody id="mistakesBody"></tbody>
+              </table>
+            </div>
+          </details>
+
+          <details class="panel">
+            <summary class="collapse-summary">
+              <span>Guardrail Blocks (<span id="blocksCountBadge" class="num">0</span>) &amp; Owner Overrides (<span id="overridesCountBadge" class="num">0</span>)</span>
+            </summary>
+            <div class="bento-grid" style="margin-top:12px">
+              <div class="table-wrap span-6">
+                <table class="mobile-cards-table">
+                  <thead><tr><th>Time</th><th>Project</th><th>Agent</th><th>Block Reason</th></tr></thead>
+                  <tbody id="blocksBody"></tbody>
+                </table>
+              </div>
+              <div class="table-wrap span-6">
+                <table class="mobile-cards-table">
+                  <thead><tr><th>Time</th><th>Project</th><th>Task</th><th>Override</th></tr></thead>
+                  <tbody id="overridesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- VIEW: PROJECTS -->
+        <section id="view-projects" class="view-section">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Connected Projects</h2>
+                <span class="muted">Click any project to filter the entire console</span>
+              </div>
+            </div>
+            <div id="projectsGrid" class="projects-grid"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-over Inspector Drawer -->
   <aside id="drawer" class="drawer" aria-hidden="true">
     <div class="drawer-head">
       <div>
         <h3 id="drawerTitle">Inspector</h3>
         <span id="drawerMeta" class="muted"></span>
       </div>
-      <button id="drawerClose" class="btn">Close</button>
+      <button id="drawerClose" class="btn"><i data-lucide="x"></i></button>
     </div>
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
 
-  <div id="chartTooltip" class="chart-tooltip hidden"></div>
-  <div id="toast" class="toast hidden"></div>
+  <!-- Cmd+K Quick Jump Modal -->
+  <div id="cmdModal" class="modal-backdrop hidden">
+    <div class="cmd-modal" role="dialog" aria-label="Quick Jump">
+      <input id="cmdInput" class="cmd-input" type="search" placeholder="Type task ID, title, or agent role..." />
+      <div id="cmdResults" class="cmd-results"></div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>
