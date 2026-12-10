@@ -810,19 +810,22 @@ def build_portfolio_snapshot(
                 pass
 
         waiting_tasks = [t for t in role_tasks if t["status"] in ("review", "waiting-review", "waiting-owner")]
-        if open_sess and mins_since <= STATUS_CONFIG["working_minutes"]:
-            live_st = "working"
-        elif open_sess and mins_since >= STATUS_CONFIG["stale_minutes"]:
-            live_st = "stale"
+        has_stale_session = bool(open_sess and mins_since >= STATUS_CONFIG["stale_minutes"])
+        # Precedence: Waiting task > Blocked > Working (open recent session) > Stale > Idle
+        if waiting_tasks:
+            live_st = "waiting"
         elif row["high_critical_mistakes"] >= 2 or quota_blk:
             live_st = "blocked"
-        elif waiting_tasks:
-            live_st = "waiting"
+        elif open_sess and mins_since <= STATUS_CONFIG["working_minutes"]:
+            live_st = "working"
+        elif has_stale_session:
+            live_st = "stale"
         elif open_sess:
             live_st = "working"
         else:
             live_st = "idle"
         row["status"] = live_st
+        row["has_stale_session"] = has_stale_session
         row["status_duration_label"] = f"{live_st.capitalize()} · {last_act_lbl}"
 
         # Rule A4: < 5 tasks -> health_pct = None ("—")
@@ -880,16 +883,17 @@ def build_portfolio_snapshot(
             "agent": al["agents"][0] if len(al["agents"]) == 1 else "",
         })
     for r in scorecard_agents:
-        if r["status"] == "stale":
+        if r.get("has_stale_session"):
             attention.append({
                 "kind": "stale_agent",
                 "severity": "warn",
                 "title": f"Stale session: {r['agent']}",
-                "detail": f"Open session with no activity for {r['last_activity_label']} (possible crash)",
+                "detail": f"Old session open with no activity for {r['last_activity_label']}",
                 "agent": r["agent"],
             })
 
     status_counts = Counter(r["status"] for r in scorecard_agents)
+    stale_sessions_count = sum(1 for r in scorecard_agents if r.get("has_stale_session"))
 
     for ev in all_events:
         if ev["event_type"] == "tech_review":
@@ -907,6 +911,15 @@ def build_portfolio_snapshot(
     cutoff = DEFAULT_ATTRIBUTION_CUTOFF
     pre_evs = [e for e in all_events if e["ts"] < cutoff]
     post_evs = [e for e in all_events if e["ts"] >= cutoff]
+
+    # Split unknown events into legacy (before fix) vs post-fix for System & Runtime
+    pre_unknown = sum(1 for e in pre_evs if e["agent"] in ("", "unknown"))
+    post_unknown = sum(1 for e in post_evs if e["agent"] in ("", "unknown"))
+    system_meta = {
+        "legacy_unattributed": pre_unknown,
+        "post_fix_unattributed": post_unknown,
+        "stale_sessions": stale_sessions_count,
+    }
     attr_all = _attribution_stats(all_events)
     attr_pre = _attribution_stats(pre_evs)
     attr_post = _attribution_stats(post_evs)
@@ -996,6 +1009,7 @@ def build_portfolio_snapshot(
         "enforcement_overrides": all_overrides,
         "scorecard": scorecard_agents,
         "system_scorecard": scorecard_system,
+        "system_meta": system_meta,
         "agent_status_counts": {k: status_counts.get(k, 0) for k in ("working", "waiting", "blocked", "idle", "stale")},
         "owner_activity": owner_summary,
         "alerts": alerts,

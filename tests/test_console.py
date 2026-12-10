@@ -301,9 +301,11 @@ def test_one_card_per_role_health_ring_under_5_and_live_status(tmp_path: Path) -
     assert rev_cards[0]["status"] == "working"
     assert rev_cards[0]["health_pct"] is None
 
-    # Stale session (>15 min with no stop) -> stale + surfaced in attention
+    # Stale session (>15 min with no stop) -> stale + surfaced in attention + system_meta
     tst = next(r for r in snap["scorecard"] if r["agent"] == "tester")
     assert tst["status"] == "stale"
+    assert tst["has_stale_session"] is True
+    assert snap["system_meta"]["stale_sessions"] >= 1
     assert any(a["kind"] == "stale_agent" and a["agent"] == "tester" for a in snap["attention"])
 
 

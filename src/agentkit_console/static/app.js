@@ -164,13 +164,14 @@ function sparklineSvg(vals, color) {
 }
 
 function healthRingSvg(pct) {
-  const size = 44, r = 17, c = 2 * Math.PI * r;
+  const size = 46, r = 17, c = 2 * Math.PI * r;
+  const label = `<div style="font-size:9.5px;color:var(--text-muted);text-align:center;margin-top:2px">First-pass</div>`;
   if (pct === null || pct === undefined) {
-    return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="22" cy="22" r="${r}" fill="none" stroke="var(--border-subtle)" stroke-width="4"/><text x="22" y="26" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-weight="600">—</text></svg>`;
+    return `<div><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="23" cy="23" r="${r}" fill="none" stroke="var(--border-subtle)" stroke-width="4"/><text x="23" y="27" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-weight="600">—</text></svg>${label}</div>`;
   }
   const col = pct >= 80 ? "var(--status-ok)" : pct >= 55 ? "var(--status-warn)" : "var(--status-bad)";
   const offset = c * (1 - pct / 100);
-  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="22" cy="22" r="${r}" fill="none" stroke="var(--border-subtle)" stroke-width="4"/><circle cx="22" cy="22" r="${r}" fill="none" stroke="${col}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" transform="rotate(-90 22 22)"/><text x="22" y="25.5" text-anchor="middle" fill="var(--text-primary)" font-size="10.5" font-weight="700">${Math.round(pct)}%</text></svg>`;
+  return `<div><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="23" cy="23" r="${r}" fill="none" stroke="var(--border-subtle)" stroke-width="4"/><circle cx="23" cy="23" r="${r}" fill="none" stroke="${col}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" transform="rotate(-90 23 23)"/><text x="23" y="26.5" text-anchor="middle" fill="var(--text-primary)" font-size="10.5" font-weight="700">${Math.round(pct)}%</text></svg>${label}</div>`;
 }
 
 function renderActiveFilters() {
@@ -354,15 +355,22 @@ function renderAgents(sc) {
             </div>
             ${healthRingSvg(r.health_pct)}
           </div>
-          <div class="bar-bg"><div class="bar-fill" style="width:${barW}%"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-secondary);margin-top:8px">
+            <span>Tasks completed</span><b class="num">${r.tasks_done} / ${maxDone} max</b>
+          </div>
+          <div class="bar-bg" style="margin-top:4px"><div class="bar-fill" style="width:${barW}%"></div></div>
+          <div class="pill-strip" style="margin-top:8px">
+            <span class="badge badge-neutral">Current: ${esc(r.current_task)} (${esc(r.current_stage)})</span>
+            <span class="badge badge-neutral num">Pending: ${r.pending_count}</span>
+            <span class="badge badge-neutral num">Done (7d): ${r.completed_week}</span>
+            <span class="badge ${r.mistakes > 0 ? "badge-bad" : "badge-neutral"} num">Mistakes: ${r.mistakes}</span>
+            <span class="badge badge-neutral num">Last active: ${esc(r.last_activity_label)}</span>
+          </div>
           <div class="model-rows">
-            <div class="model-row"><span>Current task</span><b class="num">${esc(r.current_task)} (${esc(r.current_stage)})</b></div>
-            <div class="model-row"><span>Pending · Done (24h/7d)</span><b class="num">${r.pending_count} · ${r.completed_today}/${r.completed_week}</b></div>
-            <div class="model-row"><span>Last activity · Mistakes</span><b class="num">${esc(r.last_activity_label)} · ${r.mistakes}</b></div>
             ${r.models.map((m) => `
-              <div class="model-row tech-only">
+              <div class="model-row">
                 <span>Model: ${esc(m.model)}</span>
-                <span class="num">${m.events} ev · ${m.tokens_recorded !== null ? `${m.tokens_recorded} tok` : "no data"}</span>
+                <span class="num">${m.events} ev · ${m.mistakes} err · ${m.tokens_recorded !== null ? `${m.tokens_recorded} tok` : "no data"}</span>
               </div>`).join("")}
           </div>
         </button>`;
@@ -374,12 +382,18 @@ function renderAgents(sc) {
   });
 
   const sys = sc.system_scorecard || [];
-  document.getElementById("systemStrip").innerHTML = sys.length
-    ? sys.map((s) => {
-        const info = roleInfo(s.agent);
-        return `<button class="sys-pill" data-sys="${esc(s.agent)}"><i data-lucide="${info.icon}"></i><span>${esc(info.name)}</span><span class="muted num">${s.events}</span></button>`;
-      }).join("")
-    : `<span class="muted">No system telemetry in current filter.</span>`;
+  const sm = sc.system_meta || {};
+  const sysPills = sys.map((s) => {
+    const info = roleInfo(s.agent);
+    if (s.agent === "unknown") {
+      return `
+        <button class="sys-pill" data-sys="unknown"><i data-lucide="${info.icon}"></i><span>Legacy (before fix)</span><span class="muted num">${sm.legacy_unattributed ?? s.events}</span></button>
+        <span class="sys-pill"><i data-lucide="alert-circle"></i><span>Post-fix unattributed</span><span class="muted num">${sm.post_fix_unattributed ?? 0}</span></span>`;
+    }
+    return `<button class="sys-pill" data-sys="${esc(s.agent)}"><i data-lucide="${info.icon}"></i><span>${esc(info.name)}</span><span class="muted num">${s.events}</span></button>`;
+  });
+  sysPills.push(`<span class="sys-pill"><i data-lucide="clock"></i><span>Stale sessions</span><span class="muted num">${sm.stale_sessions ?? 0}</span></span>`);
+  document.getElementById("systemStrip").innerHTML = sysPills.join("");
   document.querySelectorAll("[data-sys]").forEach((b) => b.addEventListener("click", () => {
     state.roleFilter = state.roleFilter === b.dataset.sys ? "" : b.dataset.sys;
     refreshAll().catch(console.error);

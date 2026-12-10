@@ -123,6 +123,7 @@ def create_app(repo_paths: list[Path]) -> FastAPI:
             "overview": snap["overview"],
             "scorecard": snap["scorecard"],
             "system_scorecard": snap["system_scorecard"],
+            "system_meta": snap["system_meta"],
             "agent_status_counts": snap["agent_status_counts"],
             "owner_activity": snap["owner_activity"],
             "alerts": snap["alerts"],
