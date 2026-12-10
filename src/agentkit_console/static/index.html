@@ -1,20 +1,25 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AgentKit Console — Read-Only AI Team Control Plane</title>
+  <title>AgentKit Console — Interactive AI Team Control Plane</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <div class="aurora-bg" aria-hidden="true"></div>
+
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">AK</div>
       <div>
-        <h1>AgentKit Console</h1>
-        <p class="subtitle">Multi-repo AI engineering team control plane</p>
+        <div class="brand-title-row">
+          <h1>AgentKit Console</h1>
+          <span class="live-pill"><span class="live-dot"></span> LIVE</span>
+          <span class="badge badge-ro" title="Opens .agentkit/state.db with ?mode=ro and exposes GET routes only">READ-ONLY SQLITE</span>
+        </div>
+        <p class="subtitle">Multi-repo AI engineering control plane · CEO Portfolio · CTO Governance &amp; Flows</p>
       </div>
-      <span class="badge badge-ro" title="Opens .agentkit/state.db with ?mode=ro and exposes GET routes only">READ-ONLY LOCAL SQLITE</span>
     </div>
     <div class="controls">
       <label class="ctrl-label">
@@ -23,31 +28,73 @@
       </label>
       <label class="toggle-chip">
         <input type="checkbox" id="autoRefresh" checked />
-        Auto-refresh (15s)
+        Live (15s)
       </label>
-      <button id="refreshBtn" class="btn">Refresh</button>
+      <button id="themeBtn" class="btn btn-icon" title="Toggle light/dark theme">Light</button>
+      <button id="refreshBtn" class="btn btn-primary">Refresh</button>
     </div>
   </header>
 
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="ceo">CEO Portfolio</button>
-    <button class="tab" data-tab="cto">CTO Quality &amp; Telemetry</button>
+    <button class="tab active" data-tab="ceo">CEO Portfolio &amp; Flows</button>
+    <button class="tab" data-tab="cto">CTO Quality &amp; Graphs</button>
     <button class="tab" data-tab="activity">Activity &amp; Discussions</button>
+    <div id="activeFiltersBar" class="active-filters"></div>
   </nav>
 
   <main class="container">
     <section id="kpiStrip" class="kpi-grid"></section>
 
     <section id="tab-ceo" class="tab-panel active">
-      <div class="panel">
+      <div class="panel glass">
         <div class="panel-head">
-          <h2>Repositories &amp; Sellable Progress</h2>
+          <div>
+            <h2>Task Delivery Pipeline Flow</h2>
+            <span class="muted">Click any stage node to filter the cross-repo task queue</span>
+          </div>
           <span class="muted" id="lastUpdated">Loading...</span>
+        </div>
+        <div id="pipelineFlow" class="pipeline-flow"></div>
+      </div>
+
+      <div class="bento-two">
+        <div class="panel glass">
+          <div class="panel-head">
+            <div>
+              <h2>Org &amp; Agent Team Roster (Avatars &amp; Flow)</h2>
+              <span class="muted">Click any agent avatar or flow node to filter scorecard, events &amp; tasks</span>
+            </div>
+            <button id="clearRoleFilterBtn" class="btn btn-xs hidden">Clear Role Filter</button>
+          </div>
+          <div id="agentRosterStrip" class="roster-grid"></div>
+          <div id="orgFlowContainer" class="svg-wrap" style="margin-top:12px"></div>
+        </div>
+
+        <div class="panel glass">
+          <div class="panel-head">
+            <div>
+              <h2>Activity &amp; Guardrail Velocity</h2>
+              <span class="muted">Hourly actions, guardrail blocks &amp; caught mistakes</span>
+            </div>
+            <div class="legend-row">
+              <span class="leg-item"><i class="dot dot-action"></i> Actions</span>
+              <span class="leg-item"><i class="dot dot-block"></i> Blocks</span>
+              <span class="leg-item"><i class="dot dot-mistake"></i> Mistakes</span>
+            </div>
+          </div>
+          <div id="timelineChart" class="svg-wrap"></div>
+        </div>
+      </div>
+
+      <div class="panel glass">
+        <div class="panel-head">
+          <h2>Repositories &amp; Sellable Readiness</h2>
+          <span class="muted">Click a repository card to scope the entire console</span>
         </div>
         <div id="repoCards" class="repo-grid"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel glass">
         <div class="panel-head">
           <h2>Cross-Repo Task Queue</h2>
           <div class="filters">
@@ -63,10 +110,11 @@
             <select id="taskRiskFilter">
               <option value="">All Risks</option>
               <option value="high">High</option>
+              <option value="med">Med</option>
               <option value="medium">Medium</option>
               <option value="low">Low</option>
             </select>
-            <input type="search" id="taskSearch" placeholder="Filter task ID, title, owner..." />
+            <input type="search" id="taskSearch" placeholder="Search task ID, title, owner (press /)" />
           </div>
         </div>
         <div class="table-wrap">
@@ -91,10 +139,34 @@
     <section id="tab-cto" class="tab-panel">
       <div id="alertsBanner" class="alerts-stack"></div>
 
-      <div class="panel">
+      <div class="bento-two">
+        <div class="panel glass">
+          <div class="panel-head">
+            <div>
+              <h2>Telemetry Attribution Health</h2>
+              <span class="muted">Percentage of events with verified role and task context</span>
+            </div>
+            <span class="badge badge-info" id="attributionBadge"></span>
+          </div>
+          <div id="attributionGauges" class="gauges-grid"></div>
+        </div>
+
+        <div class="panel glass">
+          <div class="panel-head">
+            <div>
+              <h2>Mistakes by Category</h2>
+              <span class="muted">Click a bar to filter the mistake ledger below</span>
+            </div>
+            <button id="clearCatFilterBtn" class="btn btn-xs hidden">Clear Category</button>
+          </div>
+          <div id="mistakeChart" class="bar-chart"></div>
+        </div>
+      </div>
+
+      <div class="panel glass">
         <div class="panel-head">
           <h2>Agent &amp; Model Quality Scorecard</h2>
-          <span class="muted" id="attributionBadge"></span>
+          <span class="muted">Aggregated across watched repos</span>
         </div>
         <div class="table-wrap">
           <table>
@@ -117,7 +189,7 @@
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel glass">
         <div class="panel-head">
           <h2>Mistake Ledger</h2>
           <span class="muted">Caught errors mapped to automatic checks</span>
@@ -142,28 +214,20 @@
       </div>
 
       <div class="split-grid">
-        <div class="panel">
-          <div class="panel-head">
-            <h2>Guardrail Blocks</h2>
-          </div>
+        <div class="panel glass">
+          <div class="panel-head"><h2>Guardrail Blocks</h2></div>
           <div class="table-wrap">
             <table>
-              <thead>
-                <tr><th>Time</th><th>Repo</th><th>Agent</th><th>Summary</th></tr>
-              </thead>
+              <thead><tr><th>Time</th><th>Repo</th><th>Agent</th><th>Summary</th></tr></thead>
               <tbody id="blocksBody"></tbody>
             </table>
           </div>
         </div>
-        <div class="panel">
-          <div class="panel-head">
-            <h2>Owner Enforcement Overrides</h2>
-          </div>
+        <div class="panel glass">
+          <div class="panel-head"><h2>Owner Enforcement Overrides</h2></div>
           <div class="table-wrap">
             <table>
-              <thead>
-                <tr><th>Time</th><th>Repo</th><th>Task</th><th>Summary</th></tr>
-              </thead>
+              <thead><tr><th>Time</th><th>Repo</th><th>Task</th><th>Summary</th></tr></thead>
               <tbody id="overridesBody"></tbody>
             </table>
           </div>
@@ -172,16 +236,20 @@
     </section>
 
     <section id="tab-activity" class="tab-panel">
-      <div class="panel">
+      <div class="panel glass">
         <div class="panel-head">
           <h2>Discussions &amp; Adversarial Review Threads</h2>
+          <span class="muted">Click any discussion chip to open the full thread</span>
         </div>
         <div id="discussionsList" class="disc-chips"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel glass">
         <div class="panel-head">
-          <h2>Event Timeline</h2>
+          <div>
+            <h2>Event Timeline</h2>
+            <span class="muted" id="eventsCountBadge"></span>
+          </div>
           <label class="toggle-chip">
             <input type="checkbox" id="showHooksToggle" />
             Show hook telemetry noise (PostToolUse / SessionStop)
@@ -217,6 +285,8 @@
     </div>
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
+
+  <div id="chartTooltip" class="chart-tooltip hidden"></div>
 
   <script src="/static/app.js"></script>
 </body>

@@ -456,6 +456,48 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
     total_role_attr = sum(1 for e in all_events if e["agent"] not in ("", "unknown"))
     total_action_task_attr = sum(1 for e in action_events if e["task_id"] not in ("", "unassigned"))
 
+    # Aggregations for interactive graphs & org/pipeline flows
+    time_buckets: dict[str, dict[str, int]] = {}
+    for ev in reversed(all_events):
+        ts = ev["ts"]
+        bkey = f"{ts[5:10]} {ts[11:13]}:00" if len(ts) >= 13 else (ts[:10] or "unknown")
+        bucket = time_buckets.setdefault(bkey, {"actions": 0, "hooks": 0, "blocks": 0, "mistakes": 0})
+        if ev["event_type"] == "guardrail_blocked":
+            bucket["blocks"] += 1
+        elif is_hook_telemetry(ev["event_type"]):
+            bucket["hooks"] += 1
+        else:
+            bucket["actions"] += 1
+    for m in all_mistakes:
+        ts = m["ts"]
+        bkey = f"{ts[5:10]} {ts[11:13]}:00" if len(ts) >= 13 else (ts[:10] or "unknown")
+        bucket = time_buckets.setdefault(bkey, {"actions": 0, "hooks": 0, "blocks": 0, "mistakes": 0})
+        bucket["mistakes"] += 1
+    timeline = [{"bucket": k, **v} for k, v in sorted(time_buckets.items())][-18:]
+
+    cat_hc = Counter(m["category"] for m in all_mistakes if m["severity"] in ("high", "critical"))
+    mistake_categories = [
+        {"category": cat, "count": cnt, "high_critical": cat_hc.get(cat, 0)}
+        for cat, cnt in cat_counts.most_common()
+    ]
+
+    role_map: dict[str, dict[str, int]] = defaultdict(lambda: {"events": 0, "actions": 0, "blocks": 0, "mistakes": 0})
+    for ev in all_events:
+        role_key = ev["agent"] or "unknown"
+        role_map[role_key]["events"] += 1
+        if not is_hook_telemetry(ev["event_type"]):
+            role_map[role_key]["actions"] += 1
+        if ev["event_type"] == "guardrail_blocked":
+            role_map[role_key]["blocks"] += 1
+    for m in all_mistakes:
+        role_map[m["agent"] or "unknown"]["mistakes"] += 1
+    role_nodes = [{"role": r, **vals} for r, vals in sorted(role_map.items(), key=lambda kv: -kv[1]["events"])]
+
+    pipeline_stages = [
+        {"stage": q, "count": sum(r["queue_counts"][q] for r in repos_summary)}
+        for q in TASK_QUEUES
+    ]
+
     return {
         "mode": "read-only-local-sqlite",
         "overview": {
@@ -481,6 +523,12 @@ def build_portfolio_snapshot(repo_configs: list[RepoConfig]) -> dict[str, Any]:
         "enforcement_overrides": all_overrides,
         "scorecard": scorecard,
         "alerts": alerts,
+        "charts": {
+            "timeline": timeline,
+            "mistake_categories": mistake_categories,
+            "role_nodes": role_nodes,
+            "pipeline_stages": pipeline_stages,
+        },
     }
 
 

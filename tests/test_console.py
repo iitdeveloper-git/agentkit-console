@@ -175,6 +175,10 @@ def test_multi_repo_api_hook_filter_scorecard_and_security(tmp_path: Path) -> No
     assert ov["overview"]["guardrail_blocks"] == 1
     assert ov["overview"]["mistakes"] == 1
     assert ov["overview"]["role_attributed_pct"] == 100.0
+    assert len(ov["charts"]["timeline"]) >= 1
+    assert any(c["category"] == "process-violation" and c["count"] == 1 for c in ov["charts"]["mistake_categories"])
+    assert any(n["role"] == "reviewer" and n["events"] == 1 for n in ov["charts"]["role_nodes"])
+    assert any(s["stage"] == "waiting-owner" and s["count"] == 1 for s in ov["charts"]["pipeline_stages"])
 
     # Hook noise hidden by default, shown when toggled
     ev_clean = client.get("/api/events").json()

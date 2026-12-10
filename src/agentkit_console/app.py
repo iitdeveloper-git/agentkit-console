@@ -40,13 +40,19 @@ def create_app(repo_paths: list[Path]) -> FastAPI:
         }
 
     @app.get("/api/overview")
-    def overview() -> dict[str, Any]:
-        snap = _snapshot()
+    def overview(repo: str | None = Query(default=None)) -> dict[str, Any]:
+        full = _snapshot()
+        if repo:
+            filtered = [r for r in repo_configs if r.repo_id == repo or r.name == repo]
+            snap = build_portfolio_snapshot(filtered)
+        else:
+            snap = full
         return {
             "mode": snap["mode"],
             "overview": snap["overview"],
-            "repos": snap["repos"],
+            "repos": full["repos"],
             "alerts": snap["alerts"],
+            "charts": snap["charts"],
         }
 
     @app.get("/api/repos")
