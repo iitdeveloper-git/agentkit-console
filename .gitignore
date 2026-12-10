@@ -1,0 +1,9 @@
+logs/events.jsonl
+logs/dashboard.html
+logs/.checkpoints/
+.agentkit/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/

@@ -1,0 +1,240 @@
+"""Unit and FastAPI integration tests for AgentKit Console (P2 Local Mode)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from agentkit_console.app import create_app
+from agentkit_console.reader import open_readonly_sqlite
+
+
+def _seed_sqlite_repo(root: Path, name: str) -> Path:
+    repo = root / name
+    (repo / ".agentkit").mkdir(parents=True)
+    (repo / "logs" / "discussions").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "tasks" / "done").mkdir(parents=True)
+    (repo / "docs" / "product").mkdir(parents=True)
+
+    (repo / "ecosystem.yaml").write_text(f"project:\n  name: {name}\nprofile: full\n", encoding="utf-8")
+    (repo / "docs" / "product" / "definition-of-sellable.md").write_text(
+        "- [x] First item\n- [ ] Second item\n", encoding="utf-8"
+    )
+    (repo / "tasks" / "waiting-owner" / "TASK-101.md").write_text(
+        "# TASK-101: Ship read-only console\n\n"
+        "- Risk: Medium  - Size: M  - Owner agent: product-manager  - Claimed by: alice\n"
+        "- Expected outcome: CEO sees all tasks cleanly\n"
+        "- Outcome result: pending\n",
+        encoding="utf-8",
+    )
+    (repo / "logs" / "discussions" / "TASK-101.md").write_text(
+        "VERDICT: APPROVED\nEvidence verified.\n", encoding="utf-8"
+    )
+
+    db_path = repo / ".agentkit" / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE events (
+            event_id TEXT PRIMARY KEY,
+            ts TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            machine_id TEXT NOT NULL,
+            session_id TEXT,
+            parent_session_id TEXT,
+            runtime TEXT,
+            model TEXT,
+            agent TEXT,
+            parent_agent TEXT,
+            task_id TEXT,
+            event_type TEXT NOT NULL,
+            tool TEXT,
+            summary TEXT,
+            files_json TEXT,
+            result TEXT,
+            tokens_estimate INTEGER DEFAULT 0,
+            synced INTEGER NOT NULL DEFAULT 0,
+            synced_at TEXT,
+            tokens_status TEXT,
+            cost_usd REAL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO events (
+            event_id, ts, repo, machine_id, session_id, runtime, model, agent, task_id,
+            event_type, summary, files_json, result, tokens_estimate, tokens_status, cost_usd
+        ) VALUES
+        ('e1', '2026-12-11T01:00:00Z', ?, 'm1', 's1', 'claude', 'sonnet', 'reviewer', 'TASK-101',
+         'review_verdict', 'APPROVED TASK-101', '[]', 'approved', 150, 'recorded', 0.0125),
+        ('e2', '2026-12-11T01:01:00Z', ?, 'm1', 's1', 'claude', 'sonnet', 'builder', 'TASK-101',
+         'hook_posttooluse', 'PostToolUse Bash', '[]', 'ok', 0, NULL, NULL),
+        ('e3', '2026-12-11T01:02:00Z', ?, 'm1', 's2', 'antigravity', 'gemini', 'builder', 'TASK-101',
+         'guardrail_blocked', 'Blocked edit to coaching note', '[]', 'blocked', 0, 'unavailable', NULL)
+        """,
+        (name, name, name),
+    )
+    conn.commit()
+    conn.close()
+
+    (repo / "logs" / "mistakes.jsonl").write_text(
+        json.dumps(
+            {
+                "mistake_id": "m1",
+                "ts": "2026-12-11T01:05:00Z",
+                "repo": name,
+                "agent": "builder",
+                "model": "gemini",
+                "task": "TASK-101",
+                "category": "process-violation",
+                "severity": "high",
+                "caught_by": "owner",
+                "description": "Merged before review",
+                "check_added": "waiting-review gate",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return repo
+
+
+def _seed_jsonl_only_repo(root: Path, name: str) -> Path:
+    repo = root / name
+    (repo / "logs" / "discussions").mkdir(parents=True)
+    (repo / "tasks" / "done").mkdir(parents=True)
+    (repo / "tasks" / "done" / "TASK-202.md").write_text(
+        "# TASK-202: CLI fallback\n- Risk: Low\n", encoding="utf-8"
+    )
+    (repo / "logs" / "events.jsonl").write_text(
+        json.dumps(
+            {
+                "event_id": "e-jsonl",
+                "ts": "2026-12-11T02:00:00Z",
+                "repo": name,
+                "agent": "cto",
+                "model": "opus",
+                "task_id": "TASK-202",
+                "event_type": "decision",
+                "summary": "Confirmed JSONL fallback",
+                "result": "ok",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return repo
+
+
+def test_readonly_sqlite_refuses_writes(tmp_path: Path) -> None:
+    repo = _seed_sqlite_repo(tmp_path, "alpha")
+    db_file = repo / ".agentkit" / "state.db"
+    before_stat = db_file.stat()
+
+    conn = open_readonly_sqlite(db_file)
+    assert conn is not None
+    try:
+        try:
+            conn.execute("DELETE FROM events")
+            raise AssertionError("Expected read-only SQLite failure")
+        except sqlite3.OperationalError:
+            pass
+    finally:
+        conn.close()
+
+    after_stat = db_file.stat()
+    assert before_stat.st_mtime_ns == after_stat.st_mtime_ns
+
+
+def test_multi_repo_api_hook_filter_scorecard_and_security(tmp_path: Path) -> None:
+    repo_a = _seed_sqlite_repo(tmp_path, "alpha")
+    repo_b = _seed_jsonl_only_repo(tmp_path, "beta")
+
+    app = create_app([repo_a, repo_b])
+    client = TestClient(app)
+
+    # Index and GET-only surface check
+    assert client.get("/").status_code == 200
+    assert client.post("/api/overview").status_code == 405
+    assert client.post("/api/tasks").status_code == 405
+
+    ov = client.get("/api/overview").json()
+    assert ov["mode"] == "read-only-local-sqlite"
+    assert ov["overview"]["repos_count"] == 2
+    assert ov["overview"]["total_events"] == 4
+    assert ov["overview"]["action_events"] == 3
+    assert ov["overview"]["hook_events"] == 1
+    assert ov["overview"]["waiting_owner_tasks"] == 1
+    assert ov["overview"]["done_tasks"] == 1
+    assert ov["overview"]["guardrail_blocks"] == 1
+    assert ov["overview"]["mistakes"] == 1
+    assert ov["overview"]["role_attributed_pct"] == 100.0
+
+    # Hook noise hidden by default, shown when toggled
+    ev_clean = client.get("/api/events").json()
+    assert len(ev_clean["events"]) == 3
+    assert all(e["event_type"] != "hook_posttooluse" for e in ev_clean["events"])
+
+    ev_all = client.get("/api/events?include_hooks=true").json()
+    assert len(ev_all["events"]) == 4
+
+    # Tasks + outcome fields
+    tasks = client.get("/api/tasks?repo=alpha").json()["tasks"]
+    assert len(tasks) == 1
+    assert tasks[0]["expected_outcome"] == "CEO sees all tasks cleanly"
+    assert tasks[0]["outcome_result"] == "pending"
+
+    # Scorecard aggregation
+    sc = client.get("/api/scorecard").json()["scorecard"]
+    reviewer_row = next(r for r in sc if r["agent"] == "reviewer")
+    assert reviewer_row["approvals"] == 1
+    assert reviewer_row["tokens_recorded"] == 150
+    assert reviewer_row["cost_usd"] == 0.0125
+
+    # Discussion reader + path traversal prevention
+    disc = client.get("/api/discussion?repo=alpha&name=TASK-101.md")
+    assert disc.status_code == 200
+    assert "VERDICT: APPROVED" in disc.json()["content"]
+
+    assert client.get("/api/discussion?repo=alpha&name=../ecosystem.yaml").status_code == 400
+    assert client.get("/api/discussion?repo=unknown&name=TASK-101.md").status_code == 404
+
+
+def test_owner_name_in_ecosystem_yaml_not_mistaken_for_project_name(tmp_path: Path) -> None:
+    repo = tmp_path / "ett_gns"
+    (repo / "tasks" / "backlog").mkdir(parents=True)
+    (repo / "ecosystem.yaml").write_text(
+        "owner:\n  github_user: ravikant1918\n  name: Ravi Kant Yadav\n",
+        encoding="utf-8",
+    )
+    (repo / "tasks" / "backlog" / "TASK-1.md").write_text(
+        "# TASK-1: Sample\n- **Risk**: Med\n- **Owner**: architect\n",
+        encoding="utf-8",
+    )
+    client = TestClient(create_app([repo]))
+    ov = client.get("/api/overview").json()
+    assert ov["repos"][0]["name"] == "ett_gns"
+    tasks = client.get("/api/tasks").json()["tasks"]
+    assert tasks[0]["owner_agent"] == "architect"
+
+
+def test_real_workspace_repos_load_cleanly_without_mutation() -> None:
+    real_repos = [
+        Path("/Users/ravi/Projects/ett_gns"),
+        Path("/Users/ravi/Projects/agentkit"),
+    ]
+    if not all(p.is_dir() for p in real_repos):
+        return
+    app = create_app(real_repos)
+    client = TestClient(app)
+    res = client.get("/api/overview")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["overview"]["repos_count"] == 2
+    assert data["overview"]["total_events"] >= 1

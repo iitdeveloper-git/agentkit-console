@@ -1,0 +1,68 @@
+# ecosystem.yaml — AgentKit governance configuration for agentkit-console (P2 Local Mode)
+project:
+  name: agentkit-console
+  default_branch: main
+  integration_branch: dev
+
+owner:
+  github_user: ravikant1918
+  git_name: Ravi Kant Yadav
+  git_email: ravikantyadav1918@gmail.com
+
+agent_identity:
+  git_name: Org Agent
+  git_email: agent@example.com
+  gh_token_env: ""
+
+profile: standard
+
+capabilities:
+  project_types: [web-app, cli]
+  vcs_hosting: {state: partial, provider: github, decision: build_later}
+  ci: {state: absent, system: github-actions, decision: build}
+  tests: {unit: present, integration: present, e2e: present}
+  quality_tools: {state: present}
+  security_tools: {secret_scan: present, dependency_audit: absent, sast: absent}
+  verify_target:
+    kind: cli-smoke
+    command: "PYTHONPATH=src python3 -m pytest -q"
+  database: {engine: sqlite-readonly, dev_matches_prod: true}
+
+roles_enabled: [cto, manager, product-manager, architect, builder, reviewer, tester, security, ui-ux-designer, docs-writer, verifier]
+
+hosting:
+  provider: github
+  branch_protection_available: false
+  deploy_actor_lock: false
+
+repos:
+  - name: agentkit-console
+    path: .
+    protected_branches: [main]
+
+commands:
+  test: "PYTHONPATH=src python3 -m pytest -q"
+  lint: ""
+  typecheck: ""
+  build: ""
+  verify: "PYTHONPATH=src python3 -m pytest -q"
+  rollback: ""
+
+guardrails:
+  enforcement_paths:
+    - scripts/agents/
+    - .git/hooks/
+    - .github/workflows/
+    - AGENTS.md
+    - ecosystem.yaml
+  protected_branches: [main, dev]
+  protected_paths: [".env", ".env.*", "**/secrets/**", "**/*.pem", "**/*.key"]
+  blocked_commands:
+    - "git push * main"
+    - "git push --force*"
+  blocked_workflows: ["deploy-prod.yml", "deploy-uat.yml"]
+
+autonomy:
+  level: C
+  max_parallel_builders: 2
+  max_retries_per_task: 3

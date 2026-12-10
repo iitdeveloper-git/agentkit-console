@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentKit Console — Read-Only AI Team Control Plane</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">AK</div>
+      <div>
+        <h1>AgentKit Console</h1>
+        <p class="subtitle">Multi-repo AI engineering team control plane</p>
+      </div>
+      <span class="badge badge-ro" title="Opens .agentkit/state.db with ?mode=ro and exposes GET routes only">READ-ONLY LOCAL SQLITE</span>
+    </div>
+    <div class="controls">
+      <label class="ctrl-label">
+        Repo
+        <select id="repoFilter"></select>
+      </label>
+      <label class="toggle-chip">
+        <input type="checkbox" id="autoRefresh" checked />
+        Auto-refresh (15s)
+      </label>
+      <button id="refreshBtn" class="btn">Refresh</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="ceo">CEO Portfolio</button>
+    <button class="tab" data-tab="cto">CTO Quality &amp; Telemetry</button>
+    <button class="tab" data-tab="activity">Activity &amp; Discussions</button>
+  </nav>
+
+  <main class="container">
+    <section id="kpiStrip" class="kpi-grid"></section>
+
+    <section id="tab-ceo" class="tab-panel active">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Repositories &amp; Sellable Progress</h2>
+          <span class="muted" id="lastUpdated">Loading...</span>
+        </div>
+        <div id="repoCards" class="repo-grid"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Cross-Repo Task Queue</h2>
+          <div class="filters">
+            <select id="taskStatusFilter">
+              <option value="">All Statuses</option>
+              <option value="waiting-owner">waiting-owner</option>
+              <option value="waiting-review">waiting-review</option>
+              <option value="review">review</option>
+              <option value="in-progress">in-progress</option>
+              <option value="backlog">backlog</option>
+              <option value="done">done</option>
+            </select>
+            <select id="taskRiskFilter">
+              <option value="">All Risks</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <input type="search" id="taskSearch" placeholder="Filter task ID, title, owner..." />
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Repo</th>
+                <th>Task</th>
+                <th>Status</th>
+                <th>Risk</th>
+                <th>Owner / Claimed</th>
+                <th>Expected Outcome</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody id="tasksBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-cto" class="tab-panel">
+      <div id="alertsBanner" class="alerts-stack"></div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Agent &amp; Model Quality Scorecard</h2>
+          <span class="muted" id="attributionBadge"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Role</th>
+                <th>Model</th>
+                <th>Events</th>
+                <th>Actions</th>
+                <th>Approvals</th>
+                <th>Rework</th>
+                <th>Blocks</th>
+                <th>Mistakes (High/Crit)</th>
+                <th>Tokens</th>
+                <th>Cost</th>
+              </tr>
+            </thead>
+            <tbody id="scorecardBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Mistake Ledger</h2>
+          <span class="muted">Caught errors mapped to automatic checks</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Repo</th>
+                <th>Task</th>
+                <th>Agent / Model</th>
+                <th>Category</th>
+                <th>Severity</th>
+                <th>Caught By</th>
+                <th>Description &amp; Check Added</th>
+              </tr>
+            </thead>
+            <tbody id="mistakesBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Guardrail Blocks</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Time</th><th>Repo</th><th>Agent</th><th>Summary</th></tr>
+              </thead>
+              <tbody id="blocksBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Owner Enforcement Overrides</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Time</th><th>Repo</th><th>Task</th><th>Summary</th></tr>
+              </thead>
+              <tbody id="overridesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-activity" class="tab-panel">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Discussions &amp; Adversarial Review Threads</h2>
+        </div>
+        <div id="discussionsList" class="disc-chips"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Event Timeline</h2>
+          <label class="toggle-chip">
+            <input type="checkbox" id="showHooksToggle" />
+            Show hook telemetry noise (PostToolUse / SessionStop)
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Repo</th>
+                <th>Agent (Model)</th>
+                <th>Task</th>
+                <th>Type</th>
+                <th>Summary</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody id="eventsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <aside id="drawer" class="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <h3 id="drawerTitle">Inspector</h3>
+        <span id="drawerMeta" class="muted"></span>
+      </div>
+      <button id="drawerClose" class="btn">Close</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

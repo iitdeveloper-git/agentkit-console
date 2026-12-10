@@ -1,0 +1,2 @@
+# Lessons log (append-only)
+
