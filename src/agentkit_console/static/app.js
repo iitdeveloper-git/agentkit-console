@@ -16,6 +16,7 @@ const ROLE_META = {
   "git-hook": { name: "Git Hook", icon: "git-branch" },
   "run-loop": { name: "Run Loop", icon: "repeat" },
   owner: { name: "Owner", icon: "crown" },
+  unclaimed: { name: "Unclaimed (Backlog)", icon: "inbox" },
   unknown: { name: "Unattributed", icon: "help-circle" },
 };
 
@@ -276,6 +277,49 @@ function renderOverview(ov) {
     pre !== null && post !== null ? `Before fix: ${pre}% · After fix: ${post}%` : "Tracking quality over time";
 }
 
+function renderOverviewAgents(sc) {
+  const counts = sc.agent_status_counts || {};
+  const bar = document.getElementById("overviewAgentStatusBar");
+  bar.innerHTML = ["working", "waiting", "blocked", "idle", "stale"].map((st) => {
+    const cnt = counts[st] || 0;
+    const active = state.statusFilter === st ? "btn-primary" : "";
+    return `<button class="btn btn-xs ${active}" data-ov-st="${st}"><span class="num">${cnt}</span> ${st}</button>`;
+  }).join("");
+  bar.querySelectorAll("[data-ov-st]").forEach((b) => b.addEventListener("click", () => {
+    state.statusFilter = state.statusFilter === b.dataset.ovSt ? "" : b.dataset.ovSt;
+    renderOverviewAgents(state.scorecard);
+    renderAgents(state.scorecard);
+    refreshIcons();
+  }));
+
+  const agents = (sc.scorecard || []).filter((a) => !state.statusFilter || a.status === state.statusFilter);
+  const grid = document.getElementById("overviewAgentsGrid");
+  grid.innerHTML = agents.length
+    ? agents.map((r, i) => {
+        const info = roleInfo(r.agent);
+        const sel = state.roleFilter === r.agent ? "selected" : "";
+        return `
+        <button class="agent-compact-card ${sel}" data-ov-ag="${i}">
+          <div class="agent-top">
+            <div class="agent-id">
+              <span class="avatar-sm"><i data-lucide="${info.icon}"></i></span>
+              <div class="agent-name">${esc(info.name)}</div>
+            </div>
+            <span class="badge ${statusBadge(r.status)}">${esc(r.status_duration_label || r.status)}</span>
+          </div>
+          <div class="compact-stats">
+            <span>Task: <b>${esc(r.current_task)}</b></span>
+            <span class="num">Done ${r.tasks_done} · Pend ${r.pending_count} · Err ${r.mistakes}</span>
+          </div>
+        </button>`;
+      }).join("")
+    : emptyFilterHtml("0 agent roles match the current filter");
+
+  grid.querySelectorAll("[data-ov-ag]").forEach((btn) => {
+    btn.addEventListener("click", () => openAgentDrawer(agents[Number(btn.dataset.ovAg)]));
+  });
+}
+
 function renderAgents(sc) {
   const counts = sc.agent_status_counts || {};
   const sbar = document.getElementById("agentStatusBar");
@@ -464,7 +508,13 @@ function renderAllCharts(charts) {
       name: "Tracking quality %", type: "line", smooth: true,
       itemStyle: { color: "#3b82f6" }, areaStyle: { color: "rgba(59,130,246,0.16)" },
       data: tr.map((x) => x.role_pct),
-      markLine: { silent: true, lineStyle: { color: "#22c55e", type: "dashed" }, data: [{ yAxis: 95, name: "Target" }] },
+      markLine: {
+        silent: true,
+        symbol: "none",
+        lineStyle: { color: "#22c55e", type: "dashed" },
+        label: { position: "insideEndTop", formatter: "Target 95%", color: "#22c55e", fontSize: 10.5 },
+        data: [{ yAxis: 95 }],
+      },
     }],
   });
 
@@ -650,6 +700,7 @@ async function refreshAll() {
 
   renderActiveFilters();
   renderKpis(ov.overview, ov.charts);
+  renderOverviewAgents(sc);
   renderOverview(ov);
   renderAgents(sc);
   renderKanban();

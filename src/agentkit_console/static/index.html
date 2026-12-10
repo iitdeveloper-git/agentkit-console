@@ -69,10 +69,21 @@
           <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
         </section>
 
-        <!-- VIEW: OVERVIEW (Bento Grid) -->
+        <!-- VIEW: OVERVIEW (v3 Order: KPIs -> Agent Team -> Needs Attention + Owner -> Charts) -->
         <section id="view-overview" class="view-section active">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Agent Team</h2>
+                <span class="muted">Live team activity · Click a status to filter or a card for details</span>
+              </div>
+              <div id="overviewAgentStatusBar" class="pill-strip"></div>
+            </div>
+            <div id="overviewAgentsGrid" class="agents-compact-grid"></div>
+          </div>
+
           <div class="bento-grid">
-            <div class="panel span-8">
+            <div class="panel span-9">
               <div class="panel-head">
                 <div>
                   <h2>Needs Attention</h2>
@@ -82,11 +93,11 @@
               <div id="attentionList" class="attention-grid"></div>
             </div>
 
-            <div class="panel span-4">
+            <div class="panel span-3">
               <div class="panel-head">
                 <div>
                   <h2>Owner Actions</h2>
-                  <span class="muted">Direct owner approvals &amp; enforcement runs</span>
+                  <span class="muted">Direct approvals &amp; overrides</span>
                 </div>
               </div>
               <div id="ownerPanel"></div>
