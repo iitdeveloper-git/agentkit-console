@@ -309,6 +309,25 @@ def test_one_card_per_role_health_ring_under_5_and_live_status(tmp_path: Path) -
     assert any(a["kind"] == "stale_agent" and a["agent"] == "tester" for a in snap["attention"])
 
 
+def test_registry_add_project_and_default_load(tmp_path: Path, monkeypatch) -> None:
+    from agentkit_console.cli import main as cli_main
+    from agentkit_console.registry import get_registered_repo_paths, load_registry
+
+    reg_file = tmp_path / "registry.json"
+    monkeypatch.setenv("AGENTKIT_REGISTRY_FILE", str(reg_file))
+
+    r1 = tmp_path / "ett_gns"
+    r1.mkdir()
+    rc = cli_main(["add-project", str(r1), "--product", "Sendrin", "--setup", "Full", "--owner", "Ravi"])
+    assert rc == 0
+
+    data = load_registry(reg_file)
+    assert len(data["projects"]) == 1
+    assert data["projects"][0]["display_name"] == "Sendrin"
+    assert data["projects"][0]["profile"] == "full"
+    assert get_registered_repo_paths(reg_file) == [r1.resolve()]
+
+
 def test_owner_name_in_ecosystem_yaml_not_mistaken_for_project_name(tmp_path: Path) -> None:
     repo = tmp_path / "ett_gns"
     (repo / "tasks" / "backlog").mkdir(parents=True)
