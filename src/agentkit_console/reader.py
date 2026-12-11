@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -402,6 +403,33 @@ def _resolve_task_role(
     return "unclaimed"
 
 
+def _merged_task_ids_from_git(repo_path: Path) -> set[str]:
+    """Return task IDs mentioned in recent commits on integration/default branches."""
+    if not (repo_path / ".git").exists():
+        return set()
+    refs: list[str] = []
+    for ref in ("origin/dev", "origin/main", "dev", "main"):
+        rc = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "--verify", "--quiet", ref],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if rc.returncode == 0:
+            refs.append(ref)
+    if not refs:
+        refs = ["HEAD"]
+    out = subprocess.run(
+        ["git", "-C", str(repo_path), "log", "-n", "150", "--format=%s", *refs],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode != 0:
+        return set()
+    return set(re.findall(r"\b([A-Z]+-\d+[a-z]?|[A-Z]+-[A-Z]+-\d+|E2E-FIX|CORE-CTO-QC)\b", out.stdout))
+
+
 def _read_tasks(
     repo_cfg: RepoConfig,
     discussions_by_stem: dict[str, Path],
@@ -420,6 +448,8 @@ def _read_tasks(
         if ev["task_id"] and ev["task_id"] != "unassigned":
             events_by_task[ev["task_id"]].append(ev)
 
+    merged_tids = _merged_task_ids_from_git(repo_cfg.path)
+
     for queue in TASK_QUEUES:
         qdir = tasks_root / queue
         if not qdir.is_dir():
@@ -427,12 +457,13 @@ def _read_tasks(
         for md in sorted(qdir.glob("*.md")):
             if md.name.startswith("_") or md.name == "README.md":
                 continue
-            counts[queue] += 1
+            effective_status = "done" if (queue != "done" and md.stem in merged_tids) else queue
+            counts[effective_status] += 1
             txt = md.read_text(encoding="utf-8", errors="replace")
             title_m = re.search(r"(?m)^#\s+(.+)$", txt)
             title = title_m.group(1).strip() if title_m else md.stem
             expected_outcome = _extract_field(txt, "Expected outcome") or _extract_section(txt, "Expected outcome")
-            outcome_result = _extract_field(txt, "Outcome result") or ("unknown" if queue == "done" else "pending")
+            outcome_result = _extract_field(txt, "Outcome result") or ("unknown" if effective_status == "done" else "pending")
             disc_path = discussions_by_stem.get(md.stem)
             disc_txt = disc_path.read_text(encoding="utf-8", errors="replace") if disc_path else ""
 
@@ -460,7 +491,7 @@ def _read_tasks(
 
             raw_owner = _extract_field(txt, "Owner agent") or _extract_field(txt, "Outcome owner") or _extract_field(txt, "Owner") or ""
             raw_claimed = _extract_field(txt, "Claimed by") or ""
-            owner_agent = _resolve_task_role(raw_owner, raw_claimed, tevs, disc_txt, queue)
+            owner_agent = _resolve_task_role(raw_owner, raw_claimed, tevs, disc_txt, effective_status)
 
             tasks.append(
                 {
@@ -469,7 +500,7 @@ def _read_tasks(
                     "repo_id": repo_cfg.repo_id,
                     "repo": repo_cfg.product_name,
                     "github_slug": github_slug,
-                    "status": queue,
+                    "status": effective_status,
                     "risk": _extract_field(txt, "Risk") or "unknown",
                     "size": _extract_field(txt, "Size") or "",
                     "owner_agent": owner_agent,

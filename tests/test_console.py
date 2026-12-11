@@ -328,6 +328,24 @@ def test_registry_add_project_and_default_load(tmp_path: Path, monkeypatch) -> N
     assert get_registered_repo_paths(reg_file) == [r1.resolve()]
 
 
+def test_merged_git_task_not_shown_as_waiting_owner(tmp_path: Path) -> None:
+    import subprocess
+    repo = tmp_path / "r"
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-777.md").write_text("# TASK-777: Merged PR\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "feat: finish work (TASK-777)"], check=True)
+
+    client = TestClient(create_app([repo]))
+    ov = client.get("/api/overview").json()
+    assert ov["overview"]["waiting_owner_tasks"] == 0
+    assert ov["overview"]["done_tasks"] == 1
+    assert not any(a.get("task_id") == "TASK-777" for a in ov["attention"])
+
+
 def test_owner_name_in_ecosystem_yaml_not_mistaken_for_project_name(tmp_path: Path) -> None:
     repo = tmp_path / "ett_gns"
     (repo / "tasks" / "backlog").mkdir(parents=True)
