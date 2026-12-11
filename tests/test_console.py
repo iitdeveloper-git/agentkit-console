@@ -7,10 +7,11 @@ import os
 import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agentkit_console.app import create_app
-from agentkit_console.reader import open_readonly_sqlite
+from agentkit_console.reader import _last_fetch_at, open_readonly_sqlite
 
 
 def _seed_sqlite_repo(root: Path, name: str) -> Path:
@@ -378,3 +379,97 @@ def test_real_workspace_repos_load_cleanly_without_mutation() -> None:
     data = res.json()
     assert data["overview"]["repos_count"] == 2
     assert data["overview"]["total_events"] >= 1
+
+
+def _git_init(repo: Path) -> None:
+    import subprocess
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+
+def test_last_fetch_at_ignores_empty_and_takes_newest_worktree(tmp_path: Path) -> None:
+    repo = tmp_path / "r"
+    _git_init(repo)
+    assert _last_fetch_at(repo) is None
+
+    main = repo / ".git" / "FETCH_HEAD"
+    main.write_text("")  # what a failed fetch leaves behind
+    assert _last_fetch_at(repo) is None
+
+    main.write_text("abc\n")
+    os.utime(main, (1_000_000, 1_000_000))
+    wt = repo / ".git" / "worktrees" / "t1" / "FETCH_HEAD"
+    wt.parent.mkdir(parents=True)
+    wt.write_text("abc\n")
+    os.utime(wt, (2_000_000, 2_000_000))
+    assert _last_fetch_at(repo).startswith("1970-01-24")
+
+
+def test_last_fetch_at_without_git_is_none(tmp_path: Path) -> None:
+    assert _last_fetch_at(tmp_path) is None
+
+
+def test_overview_carries_data_age(tmp_path: Path) -> None:
+    repo = tmp_path / "r"
+    _git_init(repo)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-5.md").write_text("# TASK-5: x\n", encoding="utf-8")
+    (repo / ".git" / "FETCH_HEAD").write_text("abc\n")
+
+    ov = TestClient(create_app([repo])).get("/api/overview").json()
+    assert ov["repos"][0]["data_age_label"] == "1m"
+    item = next(a for a in ov["attention"] if a.get("task_id") == "TASK-5")
+    assert item["data_age_label"] == "1m"
+    assert item["last_fetch_at"] == ov["repos"][0]["last_fetch_at"]
+
+
+@pytest.mark.parametrize(("body", "remote", "pr_url"), [
+    ("see https://github.com/o/r/pull/7 and PR #9", True, "https://github.com/o/r/pull/7"),
+    ("opened PR #9", True, "https://github.com/o/r/pull/9"),
+    ("no record", True, ""),
+    ("no record", False, ""),
+])
+def test_pr_links(tmp_path: Path, body: str, remote: bool, pr_url: str) -> None:
+    import subprocess
+    repo = tmp_path / "r"
+    _git_init(repo)
+    if remote:
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-5.md").write_text(f"# TASK-5: x\n\n{body}\n", encoding="utf-8")
+
+    client = TestClient(create_app([repo]))
+    task = client.get("/api/tasks").json()["tasks"][0]
+    assert task["pr_url"] == pr_url
+    assert "pr_search_url" not in task
+    item = next(a for a in client.get("/api/overview").json()["attention"] if a.get("task_id") == "TASK-5")
+    assert item["pr_url"] == pr_url
+    assert "pr_search_url" not in item
+
+
+def test_last_fetch_at_ignores_an_enclosing_repo(tmp_path: Path) -> None:
+    outer = tmp_path / "outer"
+    _git_init(outer)
+    (outer / ".git" / "FETCH_HEAD").write_text("abc\n")
+    plain = outer / "sub" / "plain"
+    plain.mkdir(parents=True)
+    assert _last_fetch_at(plain) is None
+
+
+@pytest.mark.parametrize(("task_body", "discussion", "pr_url"), [
+    ("opened PR #9", "background: https://github.com/x/y/pull/1234", "https://github.com/o/r/pull/9"),
+    ("", "see https://github.com/x/y/pull/1234, ours is PR #9", "https://github.com/o/r/pull/9"),
+    ("", "see https://github.com/x/y/pull/1 then https://github.com/o/r/pull/2", "https://github.com/o/r/pull/2"),
+    ("work is in https://github.com/x/y/pull/3", "", "https://github.com/x/y/pull/3"),
+])
+def test_review_prefers_this_repos_pr(tmp_path: Path, task_body: str, discussion: str, pr_url: str) -> None:
+    import subprocess
+    repo = tmp_path / "r"
+    _git_init(repo)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "logs" / "discussions").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-5.md").write_text(f"# TASK-5: x\n\n{task_body}\n", encoding="utf-8")
+    (repo / "logs" / "discussions" / "TASK-5.md").write_text(f"{discussion}\n", encoding="utf-8")
+    task = TestClient(create_app([repo])).get("/api/tasks").json()["tasks"][0]
+    assert task["pr_url"] == pr_url
