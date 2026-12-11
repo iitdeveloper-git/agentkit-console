@@ -430,6 +430,28 @@ def _merged_task_ids_from_git(repo_path: Path) -> set[str]:
     return set(re.findall(r"\b([A-Z]+-\d+[a-z]?|[A-Z]+-[A-Z]+-\d+|E2E-FIX|CORE-CTO-QC)\b", out.stdout))
 
 
+def _last_fetch_at(repo_path: Path) -> str | None:
+    """Time of the newest non-empty FETCH_HEAD in the repo or its worktrees.
+
+    A failed fetch leaves an empty FETCH_HEAD with a new mtime, so those are skipped.
+    """
+    try:
+        rc = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if rc.returncode != 0:
+            return None
+        common = repo_path / rc.stdout.strip()
+        stats = [f.stat() for f in (common / "FETCH_HEAD", *common.glob("worktrees/*/FETCH_HEAD")) if f.is_file()]
+    except OSError:
+        return None
+    newest = max((st.st_mtime for st in stats if st.st_size), default=None)
+    return None if newest is None else datetime.fromtimestamp(newest, tz=timezone.utc).isoformat()
+
+
 def _read_tasks(
     repo_cfg: RepoConfig,
     discussions_by_stem: dict[str, Path],
@@ -586,7 +608,11 @@ def read_repo_snapshot(repo_cfg: RepoConfig, now_ts: float | None = None) -> dic
     attr_post = _attribution_stats(post_events)
     headline_attr_pct = attr_post["role_pct"] if post_events else attr_all["role_pct"]
 
+    last_fetch_at = _last_fetch_at(repo_cfg.path)
+
     summary = {
+        "last_fetch_at": last_fetch_at,
+        "data_age_label": _format_age(last_fetch_at, now_val)[1] if last_fetch_at else None,
         "repo_id": repo_cfg.repo_id,
         "name": repo_cfg.product_name,
         "dir_name": repo_cfg.name,
@@ -893,6 +919,7 @@ def build_portfolio_snapshot(
             })
 
     attention: list[dict[str, Any]] = []
+    summary_by_repo = {r["repo_id"]: r for r in repos_summary}
     for t in all_tasks:
         if t["status"] in ("waiting-owner", "waiting-review"):
             attention.append({
@@ -903,6 +930,8 @@ def build_portfolio_snapshot(
                 "task_id": t["task_id"],
                 "repo_id": t["repo_id"],
                 "pr_url": t["pr_url"],
+                "last_fetch_at": summary_by_repo[t["repo_id"]]["last_fetch_at"],
+                "data_age_label": summary_by_repo[t["repo_id"]]["data_age_label"],
             })
     for al in alerts:
         attention.append({

@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from agentkit_console.app import create_app
-from agentkit_console.reader import open_readonly_sqlite
+from agentkit_console.reader import _last_fetch_at, open_readonly_sqlite
 
 
 def _seed_sqlite_repo(root: Path, name: str) -> Path:
@@ -378,3 +378,45 @@ def test_real_workspace_repos_load_cleanly_without_mutation() -> None:
     data = res.json()
     assert data["overview"]["repos_count"] == 2
     assert data["overview"]["total_events"] >= 1
+
+
+def _git_init(repo: Path) -> None:
+    import subprocess
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+
+def test_last_fetch_at_ignores_empty_and_takes_newest_worktree(tmp_path: Path) -> None:
+    repo = tmp_path / "r"
+    _git_init(repo)
+    assert _last_fetch_at(repo) is None
+
+    main = repo / ".git" / "FETCH_HEAD"
+    main.write_text("")  # what a failed fetch leaves behind
+    assert _last_fetch_at(repo) is None
+
+    main.write_text("abc\n")
+    os.utime(main, (1_000_000, 1_000_000))
+    wt = repo / ".git" / "worktrees" / "t1" / "FETCH_HEAD"
+    wt.parent.mkdir(parents=True)
+    wt.write_text("abc\n")
+    os.utime(wt, (2_000_000, 2_000_000))
+    assert _last_fetch_at(repo).startswith("1970-01-24")
+
+
+def test_last_fetch_at_without_git_is_none(tmp_path: Path) -> None:
+    assert _last_fetch_at(tmp_path) is None
+
+
+def test_overview_carries_data_age(tmp_path: Path) -> None:
+    repo = tmp_path / "r"
+    _git_init(repo)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-5.md").write_text("# TASK-5: x\n", encoding="utf-8")
+    (repo / ".git" / "FETCH_HEAD").write_text("abc\n")
+
+    ov = TestClient(create_app([repo])).get("/api/overview").json()
+    assert ov["repos"][0]["data_age_label"] == "1m"
+    item = next(a for a in ov["attention"] if a.get("task_id") == "TASK-5")
+    assert item["data_age_label"] == "1m"
+    assert item["last_fetch_at"] == ov["repos"][0]["last_fetch_at"]
