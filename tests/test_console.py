@@ -7,6 +7,7 @@ import os
 import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agentkit_console.app import create_app
@@ -420,3 +421,25 @@ def test_overview_carries_data_age(tmp_path: Path) -> None:
     item = next(a for a in ov["attention"] if a.get("task_id") == "TASK-5")
     assert item["data_age_label"] == "1m"
     assert item["last_fetch_at"] == ov["repos"][0]["last_fetch_at"]
+
+
+@pytest.mark.parametrize(("body", "remote", "pr_url", "search"), [
+    ("see https://github.com/o/r/pull/7 and PR #9", True, "https://github.com/o/r/pull/7", ""),
+    ("opened PR #9", True, "https://github.com/o/r/pull/9", ""),
+    ("no record", True, "", "https://github.com/o/r/pulls?q=is%3Apr+TASK-5"),
+    ("no record", False, "", ""),
+])
+def test_pr_links(tmp_path: Path, body: str, remote: bool, pr_url: str, search: str) -> None:
+    import subprocess
+    repo = tmp_path / "r"
+    _git_init(repo)
+    if remote:
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-5.md").write_text(f"# TASK-5: x\n\n{body}\n", encoding="utf-8")
+
+    client = TestClient(create_app([repo]))
+    task = client.get("/api/tasks").json()["tasks"][0]
+    assert (task["pr_url"], task["pr_search_url"]) == (pr_url, search)
+    item = next(a for a in client.get("/api/overview").json()["attention"] if a.get("task_id") == "TASK-5")
+    assert (item["pr_url"], item["pr_search_url"]) == (pr_url, search)
