@@ -109,6 +109,20 @@ async function fetchJson(url) {
   return res.json();
 }
 
+// Review only for a recorded PR; otherwise label the link as the search it is.
+function prButton(item, reviewLabel = "Review") {
+  const url = item.pr_url || item.pr_search_url;
+  if (!url) return "";
+  const cls = item.pr_url ? "btn btn-xs btn-primary" : "btn btn-xs";
+  const label = item.pr_url ? reviewLabel : "Find PR";
+  return `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${label}</a>`;
+}
+
+function dataAge(item) {
+  const text = item.data_age_label ? `git data ${item.data_age_label} old` : "fetch time unknown";
+  return `<div class="attn-detail" title="Merges after the last fetch are not shown. Run git fetch in this repo.">${esc(text)}</div>`;
+}
+
 function emptyFilterHtml(label = "0 match the current filter") {
   return `<div class="empty-state">${esc(label)} — <button class="btn btn-xs" onclick="clearAllFilters()">clear filters</button></div>`;
 }
@@ -235,8 +249,9 @@ function renderOverview(ov) {
         <div style="min-width:0">
           <div class="attn-title clamp-2" title="${esc(it.title)}">${esc(it.title)}</div>
           <div class="attn-detail clamp-2" title="${esc(it.detail)}">${esc(it.detail)}</div>
+          ${it.kind === "waiting-owner" || it.kind === "waiting-review" ? dataAge(it) : ""}
         </div>
-        ${it.pr_url ? `<a class="btn btn-xs btn-primary" href="${esc(it.pr_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Review <i data-lucide="external-link"></i></a>` : ""}
+        ${prButton(it, `Review <i data-lucide="external-link"></i>`)}
       </div>`).join("")
     : emptyFilterHtml("No active blockers or decisions");
 
@@ -434,7 +449,7 @@ function renderKanban() {
             <div class="k-foot">
               ${agentChip(t.owner_agent)}
               <span class="badge ${statusBadge(t.risk)}">${esc(t.risk)}</span>
-              ${col === "waiting-owner" && t.pr_url ? `<a class="btn btn-xs btn-primary" href="${esc(t.pr_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Review</a>` : ""}
+              ${col === "waiting-owner" ? prButton(t) : ""}
             </div>
           </div>`).join("") || `<div class="muted" style="font-size:11.5px">Empty</div>`}
       </div>
@@ -463,6 +478,7 @@ function renderProjects(repos) {
       </div>
       <div class="muted" style="margin-top:8px">Sellable readiness: <b class="num">${esc(r.sellable_status)}</b>${r.sellable_total ? ` (${r.sellable_done}/${r.sellable_total})` : ""}</div>
       <div class="muted" style="margin-top:4px">Tracking quality: <b class="num">${r.role_attributed_pct !== null ? `${r.role_attributed_pct}%` : "—"}</b> · Open tasks: <b class="num">${r.open_tasks_count}</b></div>
+      ${dataAge(r)}
       <div class="tech-only muted mono" style="margin-top:8px">${esc(r.path)} · ${r.has_state_db ? "state.db (ro)" : "JSONL"}</div>
     </div>`).join("");
 
@@ -655,7 +671,7 @@ async function openTaskDrawer(task) {
       discHtml = `<h4>Discussion</h4><div class="md-box">${renderMarkdownSafe(d.content)}</div>`;
     } catch {}
   }
-  const prAction = task.pr_url ? `<a class="btn btn-xs btn-primary" href="${esc(task.pr_url)}" target="_blank" rel="noopener">Review on GitHub</a>` : "";
+  const prAction = prButton(task, "Review on GitHub");
   document.getElementById("drawerBody").innerHTML = `
     <div class="md-box" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
       <div><b>Expected outcome:</b> ${esc(task.expected_outcome || "—")}<br/><b>Result:</b> <span class="badge ${statusBadge(task.outcome_result)}">${esc(task.outcome_result)}</span> · <b>Tokens:</b> ${task.tokens_recorded !== null ? `${task.tokens_recorded}` : "no data"}</div>

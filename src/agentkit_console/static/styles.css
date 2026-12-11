@@ -96,7 +96,7 @@ select:focus, input[type="search"]:focus, .btn:focus-visible, .nav-item:focus-vi
 .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
 .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
 .btn-primary:hover { filter: brightness(1.08); }
-.btn-xs { padding: 4px 8px; font-size: 11px; }
+.btn-xs { padding: 4px 8px; font-size: 11px; white-space: nowrap; }
 .btn svg { width: 14px; height: 14px; }
 .toggle-chip {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
