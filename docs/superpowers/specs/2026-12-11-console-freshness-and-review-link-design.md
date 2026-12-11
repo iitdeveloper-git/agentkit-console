@@ -24,7 +24,7 @@ Two things on the Overview page misled the owner:
 ### 1. Git data age
 
 - `reader.py` adds `last_fetch_at` (ISO-8601 UTC, or `null`) to each repo summary: the newest modification time of `FETCH_HEAD` in the git common directory and in `worktrees/*/`. Worktrees keep their own `FETCH_HEAD`, and agents often fetch from them.
-- Each waiting item in **Needs Attention** shows `git data 29m old`, or `fetch time unknown` when `last_fetch_at` is `null`. An empty `FETCH_HEAD` is ignored, because a failed fetch leaves one with a new time. (Changed while planning; needs owner confirmation.)
+- Each waiting item in **Needs Attention** shows `git data 29m old`, or `fetch time unknown` when `last_fetch_at` is `null`. An empty `FETCH_HEAD` is ignored, because a failed fetch leaves one with a new time.
 - Each card on **Projects** shows the same value.
 - No warning colour or threshold. In the incident the data was only about 30 minutes old, so any sensible threshold would have missed it. The tooltip says: "Merges after the last fetch are not shown. Run git fetch in this repo."
 
@@ -33,6 +33,7 @@ Limit: this is the time of the last fetch, not proof that `dev` and `main` were 
 ### 2. PR buttons
 
 - `pr_url` is set only from a full PR link or `PR #<n>` in the task file or discussion. Otherwise it is empty.
+- The task file is checked before the discussion; in each, a link to this repo wins over `PR #<n>`, which wins over a link to another repo.
 - With `pr_url`: **Review**. Without it: no button.
 - Applies to all three places that render `pr_url` in `static/app.js`: Needs Attention, the task board and the task drawer.
 - Changed after owner feedback (2026-12-11): the first approved version showed **Find PR**, a PR search. For a task with no PR it opened an empty page, so approach A replaced B.

@@ -435,6 +435,9 @@ def _last_fetch_at(repo_path: Path) -> str | None:
 
     A failed fetch leaves an empty FETCH_HEAD with a new mtime, so those are skipped.
     """
+    # Without this, git walks up and reports an enclosing repo whose merges are never read.
+    if not (repo_path / ".git").exists():
+        return None
     try:
         rc = subprocess.run(
             ["git", "-C", str(repo_path), "rev-parse", "--git-common-dir"],
@@ -450,6 +453,24 @@ def _last_fetch_at(repo_path: Path) -> str | None:
         return None
     newest = max((st.st_mtime for st in stats if st.st_size), default=None)
     return None if newest is None else datetime.fromtimestamp(newest, tz=timezone.utc).isoformat()
+
+
+def _recorded_pr_url(sources: tuple[str, ...], github_slug: str) -> str:
+    """First recorded PR, checking each source in order (task file, then discussion).
+
+    Within a source: a link to this repo, then "PR #n", then a link elsewhere.
+    """
+    for text in sources:
+        links = re.findall(r"https://github\.com/[^\s)]+/pull/\d+", text)
+        own = [u for u in links if github_slug and f"github.com/{github_slug}/pull/".lower() in u.lower()]
+        if own:
+            return own[0]
+        num = re.search(r"\bPR\s*#(\d+)\b", text)
+        if github_slug and num:
+            return f"https://github.com/{github_slug}/pull/{num.group(1)}"
+        if links:
+            return links[0]
+    return ""
 
 
 def _read_tasks(
@@ -502,13 +523,7 @@ def _read_tasks(
             cost_vals = [float(e["cost_usd"]) for e in tevs if e.get("tokens_status") == "recorded" and e.get("cost_usd") is not None]
             cost_sum = round(sum(cost_vals), 4) if cost_vals else None
 
-            pr_match = re.search(r"https://github\.com/[^\s)]+/pull/\d+", txt + "\n" + disc_txt)
-            num_m = re.search(r"\bPR\s*#(\d+)\b", txt + "\n" + disc_txt)
-            pr_url = ""
-            if pr_match:
-                pr_url = pr_match.group(0)
-            elif github_slug and num_m:
-                pr_url = f"https://github.com/{github_slug}/pull/{num_m.group(1)}"
+            pr_url = _recorded_pr_url((txt, disc_txt), github_slug)
 
             raw_owner = _extract_field(txt, "Owner agent") or _extract_field(txt, "Outcome owner") or _extract_field(txt, "Owner") or ""
             raw_claimed = _extract_field(txt, "Claimed by") or ""

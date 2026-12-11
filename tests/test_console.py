@@ -445,3 +445,31 @@ def test_pr_links(tmp_path: Path, body: str, remote: bool, pr_url: str) -> None:
     item = next(a for a in client.get("/api/overview").json()["attention"] if a.get("task_id") == "TASK-5")
     assert item["pr_url"] == pr_url
     assert "pr_search_url" not in item
+
+
+def test_last_fetch_at_ignores_an_enclosing_repo(tmp_path: Path) -> None:
+    outer = tmp_path / "outer"
+    _git_init(outer)
+    (outer / ".git" / "FETCH_HEAD").write_text("abc\n")
+    plain = outer / "sub" / "plain"
+    plain.mkdir(parents=True)
+    assert _last_fetch_at(plain) is None
+
+
+@pytest.mark.parametrize(("task_body", "discussion", "pr_url"), [
+    ("opened PR #9", "background: https://github.com/x/y/pull/1234", "https://github.com/o/r/pull/9"),
+    ("", "see https://github.com/x/y/pull/1234, ours is PR #9", "https://github.com/o/r/pull/9"),
+    ("", "see https://github.com/x/y/pull/1 then https://github.com/o/r/pull/2", "https://github.com/o/r/pull/2"),
+    ("work is in https://github.com/x/y/pull/3", "", "https://github.com/x/y/pull/3"),
+])
+def test_review_prefers_this_repos_pr(tmp_path: Path, task_body: str, discussion: str, pr_url: str) -> None:
+    import subprocess
+    repo = tmp_path / "r"
+    _git_init(repo)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+    (repo / "tasks" / "waiting-owner").mkdir(parents=True)
+    (repo / "logs" / "discussions").mkdir(parents=True)
+    (repo / "tasks" / "waiting-owner" / "TASK-5.md").write_text(f"# TASK-5: x\n\n{task_body}\n", encoding="utf-8")
+    (repo / "logs" / "discussions" / "TASK-5.md").write_text(f"{discussion}\n", encoding="utf-8")
+    task = TestClient(create_app([repo])).get("/api/tasks").json()["tasks"][0]
+    assert task["pr_url"] == pr_url
