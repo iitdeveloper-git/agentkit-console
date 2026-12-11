@@ -504,13 +504,11 @@ def _read_tasks(
 
             pr_match = re.search(r"https://github\.com/[^\s)]+/pull/\d+", txt + "\n" + disc_txt)
             num_m = re.search(r"\bPR\s*#(\d+)\b", txt + "\n" + disc_txt)
-            pr_url = pr_search_url = ""
+            pr_url = ""
             if pr_match:
                 pr_url = pr_match.group(0)
             elif github_slug and num_m:
                 pr_url = f"https://github.com/{github_slug}/pull/{num_m.group(1)}"
-            elif github_slug:
-                pr_search_url = f"https://github.com/{github_slug}/pulls?q=is%3Apr+{md.stem}"
 
             raw_owner = _extract_field(txt, "Owner agent") or _extract_field(txt, "Outcome owner") or _extract_field(txt, "Owner") or ""
             raw_claimed = _extract_field(txt, "Claimed by") or ""
@@ -539,7 +537,6 @@ def _read_tasks(
                     "tokens_recorded": tok_sum,
                     "cost_usd": cost_sum,
                     "pr_url": pr_url,
-                    "pr_search_url": pr_search_url,
                     "has_discussion": disc_path is not None,
                     "discussion_name": disc_path.name if disc_path else "",
                     "body": txt,
@@ -932,7 +929,6 @@ def build_portfolio_snapshot(
                 "task_id": t["task_id"],
                 "repo_id": t["repo_id"],
                 "pr_url": t["pr_url"],
-                "pr_search_url": t["pr_search_url"],
                 "last_fetch_at": summary_by_repo[t["repo_id"]]["last_fetch_at"],
                 "data_age_label": summary_by_repo[t["repo_id"]]["data_age_label"],
             })

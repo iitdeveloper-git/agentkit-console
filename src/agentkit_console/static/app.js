@@ -109,13 +109,10 @@ async function fetchJson(url) {
   return res.json();
 }
 
-// Review only for a recorded PR; otherwise label the link as the search it is.
+// A button only for a recorded PR; the console cannot tell whether any other PR exists.
 function prButton(item, reviewLabel = "Review") {
-  const url = item.pr_url || item.pr_search_url;
-  if (!url) return "";
-  const cls = item.pr_url ? "btn btn-xs btn-primary" : "btn btn-xs";
-  const label = item.pr_url ? reviewLabel : "Find PR";
-  return `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${label}</a>`;
+  if (!item.pr_url) return "";
+  return `<a class="btn btn-xs btn-primary" href="${esc(item.pr_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${reviewLabel}</a>`;
 }
 
 function dataAge(item) {

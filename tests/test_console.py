@@ -423,13 +423,13 @@ def test_overview_carries_data_age(tmp_path: Path) -> None:
     assert item["last_fetch_at"] == ov["repos"][0]["last_fetch_at"]
 
 
-@pytest.mark.parametrize(("body", "remote", "pr_url", "search"), [
-    ("see https://github.com/o/r/pull/7 and PR #9", True, "https://github.com/o/r/pull/7", ""),
-    ("opened PR #9", True, "https://github.com/o/r/pull/9", ""),
-    ("no record", True, "", "https://github.com/o/r/pulls?q=is%3Apr+TASK-5"),
-    ("no record", False, "", ""),
+@pytest.mark.parametrize(("body", "remote", "pr_url"), [
+    ("see https://github.com/o/r/pull/7 and PR #9", True, "https://github.com/o/r/pull/7"),
+    ("opened PR #9", True, "https://github.com/o/r/pull/9"),
+    ("no record", True, ""),
+    ("no record", False, ""),
 ])
-def test_pr_links(tmp_path: Path, body: str, remote: bool, pr_url: str, search: str) -> None:
+def test_pr_links(tmp_path: Path, body: str, remote: bool, pr_url: str) -> None:
     import subprocess
     repo = tmp_path / "r"
     _git_init(repo)
@@ -440,6 +440,8 @@ def test_pr_links(tmp_path: Path, body: str, remote: bool, pr_url: str, search: 
 
     client = TestClient(create_app([repo]))
     task = client.get("/api/tasks").json()["tasks"][0]
-    assert (task["pr_url"], task["pr_search_url"]) == (pr_url, search)
+    assert task["pr_url"] == pr_url
+    assert "pr_search_url" not in task
     item = next(a for a in client.get("/api/overview").json()["attention"] if a.get("task_id") == "TASK-5")
-    assert (item["pr_url"], item["pr_search_url"]) == (pr_url, search)
+    assert item["pr_url"] == pr_url
+    assert "pr_search_url" not in item

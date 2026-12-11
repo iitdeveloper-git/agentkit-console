@@ -1,6 +1,6 @@
 # Spec: git data age and honest PR buttons
 
-Status: **approved by owner** (2026-12-11), with approach B (Review / Find PR)
+Status: **approved by owner** (2026-12-11), then changed to approach A for PR buttons after owner feedback
 
 ## Why
 
@@ -33,18 +33,16 @@ Limit: this is the time of the last fetch, not proof that `dev` and `main` were 
 ### 2. PR buttons
 
 - `pr_url` is set only from a full PR link or `PR #<n>` in the task file or discussion. Otherwise it is empty.
-- A new field, `pr_search_url`, holds the current search link when the repo has a GitHub slug and `pr_url` is empty.
-- With `pr_url`: **Review**, styled as today.
-- With only `pr_search_url`: **Find PR**, as a secondary button.
-- With neither: no button.
+- With `pr_url`: **Review**. Without it: no button.
 - Applies to all three places that render `pr_url` in `static/app.js`: Needs Attention, the task board and the task drawer.
+- Changed after owner feedback (2026-12-11): the first approved version showed **Find PR**, a PR search. For a task with no PR it opened an empty page, so approach A replaced B.
 
 ## Approaches
 
 | For PR buttons | Trade-off |
 |---|---|
-| **A. Hide when no link is recorded** | Simplest, but hides the way to real PRs such as #73 |
-| **B. Review or Find PR (recommended)** | Honest about what the console knows; TASK-019 still has a button that finds nothing, labelled as a search |
+| **A. Hide when no link is recorded (chosen)** | Simplest, but hides the way to real PRs such as #73 |
+| **B. Review or Find PR** | Honest about what the console knows; TASK-019 still has a button that finds nothing, labelled as a search |
 | **C. Ask GitHub** | Accurate, but needs network access and a token, and ends local-only mode |
 
 | For data age | Trade-off |
@@ -55,7 +53,7 @@ Limit: this is the time of the last fetch, not proof that `dev` and `main` were 
 ## Tests
 
 - `last_fetch_at`: no `FETCH_HEAD` or an empty one gives `null`; a newer one in a worktree wins.
-- PR fields: recorded link, `PR #n`, no record with a slug, no record without a slug.
+- PR fields: recorded link, `PR #n`, no record (with and without a slug).
 - Existing tests still pass; browser check of the three button places.
 
 ## Left to the builder
