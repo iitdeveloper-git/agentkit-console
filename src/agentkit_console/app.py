@@ -100,7 +100,7 @@ def create_app(
         path = request.url.path
         if path == "/api/health" or path.startswith("/auth/") or path.startswith("/static/"):
             return await call_next(request)
-        if path in {"/api/v1/ingest", "/api/webhooks/github"}:
+        if path in {"/api/v1/ingest", "/api/webhooks/github"} or path.startswith("/api/v1/inbox"):
             return await call_next(request)
         # Write-only ingest tokens must never read console data.
         raw_tok = _bearer_token(request)
@@ -552,6 +552,141 @@ def create_app(
             idempotency_key=f"approval-{audit['audit_id']}",
         )
         return {"status": "ok", "audit": audit}
+
+    # ---- CEO Feature Inbox Queue (UI + Agent Pickup) ----
+
+    @app.get("/api/inbox")
+    def list_inbox_ui(
+        request: Request,
+        repo: str = Query(default=""),
+        status: str = Query(default=""),
+    ) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        _, _, oid = _current_actor(request)
+        return {"items": active_store.list_inbox_items(org_id=oid, repo_id=repo, status=status)}
+
+    @app.post("/api/inbox")
+    async def create_inbox_ui(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        _, oid = _require_admin(request)
+        dev_id, _, _ = _current_actor(request)
+        body = await request.json()
+        repo_id = str((body or {}).get("repo_id") or "").strip()
+        title = str((body or {}).get("title") or "").strip()
+        requirement = str((body or {}).get("requirement") or "").strip()
+        priority = str((body or {}).get("priority") or "normal").strip().lower()
+        if not repo_id or not title or not requirement:
+            raise HTTPException(status_code=400, detail="repo_id, title, and requirement are required")
+        if priority not in {"low", "normal", "high", "urgent"}:
+            priority = "normal"
+        proj = next((p for p in active_store.list_projects(org_id=oid) if p["repo_id"] == repo_id), None)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Project not found in active workspace")
+        item = active_store.create_inbox_item(
+            org_id=oid,
+            repo_id=repo_id,
+            title=title,
+            requirement=requirement,
+            priority=priority,
+            created_by=dev_id,
+        )
+        return {"status": "ok", "item": item}
+
+    @app.post("/api/inbox/{inbox_id}/reply")
+    async def reply_inbox_ui(inbox_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        _, oid = _require_admin(request)
+        dev_id, _, _ = _current_actor(request)
+        body = await request.json()
+        note = str((body or {}).get("note") or "").strip()
+        if not note:
+            raise HTTPException(status_code=400, detail="note is required")
+        item = active_store.update_inbox_status(inbox_id, org_id=oid, status="in_progress", note=f"CEO reply: {note}", role="admin", actor=dev_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Inbox item not found")
+        return {"status": "ok", "item": item}
+
+    @app.post("/api/inbox/{inbox_id}/requeue")
+    async def requeue_inbox_ui(inbox_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        _, oid = _require_admin(request)
+        dev_id, _, _ = _current_actor(request)
+        item = active_store.requeue_inbox_item(inbox_id, org_id=oid, actor=dev_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Inbox item not found")
+        return {"status": "ok", "item": item}
+
+    @app.get("/api/inbox/{inbox_id}/events")
+    def list_inbox_events_ui(inbox_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        _, _, oid = _current_actor(request)
+        return {"events": active_store.list_inbox_events(inbox_id, org_id=oid)}
+
+    @app.get("/api/v1/inbox")
+    def list_inbox_agent(request: Request, status: str = Query(default="queued")) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        token = active_store.authenticate_ingest_token(_bearer_token(request))
+        if token is None:
+            raise HTTPException(status_code=401, detail="Invalid or revoked ingest token")
+        items = active_store.list_inbox_items(org_id=token.org_id, repo_id=token.repo_id, status=status)
+        return {"repo_id": token.repo_id, "items": items}
+
+    @app.post("/api/v1/inbox/{inbox_id}/claim")
+    def claim_inbox_agent(inbox_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        token = active_store.authenticate_ingest_token(_bearer_token(request))
+        if token is None:
+            raise HTTPException(status_code=401, detail="Invalid or revoked ingest token")
+        existing = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
+        if not existing or existing["repo_id"] != token.repo_id:
+            raise HTTPException(status_code=404, detail="Inbox item not found for this repo")
+        claimed = active_store.claim_inbox_item(inbox_id, org_id=token.org_id, repo_id=token.repo_id, claimed_by=token.developer_id)
+        if not claimed:
+            raise HTTPException(status_code=409, detail="Inbox item already claimed")
+        return {"status": "ok", "item": claimed}
+
+    @app.post("/api/v1/inbox/{inbox_id}/status")
+    async def update_inbox_agent(inbox_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
+        token = active_store.authenticate_ingest_token(_bearer_token(request))
+        if token is None:
+            raise HTTPException(status_code=401, detail="Invalid or revoked ingest token")
+        body = await request.json()
+        new_status = str((body or {}).get("status") or "").strip()
+        note = str((body or {}).get("note") or (body or {}).get("reason") or "").strip()
+        role = str((body or {}).get("role") or "agent").strip()
+        if new_status in {"rejected", "needs_info"} and not note:
+            raise HTTPException(status_code=400, detail="note/reason is required for rejected or needs_info")
+        try:
+            updated = active_store.update_inbox_status(
+                inbox_id,
+                org_id=token.org_id,
+                repo_id=token.repo_id,
+                status=new_status,
+                note=note,
+                role=role,
+                actor=token.developer_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail="Inbox item not found for this repo")
+        if new_status in {"rejected", "needs_info", "done"}:
+            send_via_sendrin(
+                f"Inbox {updated['title']} ({token.repo_id}): {new_status}",
+                f"By {role} ({token.developer_id}): {note or 'Completed'}",
+                "warning" if new_status in {"rejected", "needs_info"} else "info",
+                idempotency_key=f"inbox-{inbox_id}-{new_status}",
+            )
+        return {"status": "ok", "item": updated}
 
     @app.get("/api/tokens")
     def list_tokens(request: Request) -> dict[str, Any]:

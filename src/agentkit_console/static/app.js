@@ -855,6 +855,7 @@ async function loadSessionAndTokens() {
     const badge = document.getElementById("userBadge");
     const tokBtn = document.getElementById("tokensBtn");
     const teamBtn = document.getElementById("teamBtn");
+    const inboxBtn = document.getElementById("inboxBtn");
     const logoutBtn = document.getElementById("logoutBtn");
     const orgSel = document.getElementById("orgSwitcher");
     if (me.user && badge) {
@@ -863,6 +864,9 @@ async function loadSessionAndTokens() {
     }
     if (me.authenticated && logoutBtn) {
       logoutBtn.classList.remove("hidden");
+    }
+    if (me.server_mode && inboxBtn) {
+      inboxBtn.classList.remove("hidden");
     }
     if (me.server_mode && teamBtn) {
       teamBtn.classList.remove("hidden");
@@ -1066,6 +1070,84 @@ async function openTokensDrawer() {
   }));
 }
 
+async function openInboxDrawer() {
+  const drawer = document.getElementById("drawer");
+  const title = document.getElementById("drawerTitle");
+  const meta = document.getElementById("drawerMeta");
+  const body = document.getElementById("drawerBody");
+  const isAdmin = (state.me?.org_role || "") === "admin";
+  title.textContent = "CEO Requirement Inbox";
+  meta.textContent = "Queue requirements for any running AgentKit session to pick up";
+  drawer.classList.add("open");
+
+  const [inboxData, reposData] = await Promise.all([fetchJson("/api/inbox"), fetchJson("/api/repos")]);
+  const repos = reposData.repos || [];
+  const items = inboxData.items || [];
+  const repoOpts = repos.map((r) => `<option value="${esc(r.repo_id)}">${esc(r.name || r.repo_id)}</option>`).join("");
+  const rowsHtml = items.map((it) => `
+    <tr>
+      <td><strong>${esc(it.title)}</strong><div class="muted">${esc(it.requirement)}</div></td>
+      <td>${esc(it.repo_id)}</td>
+      <td><span class="pill">${esc(it.status)}</span>${it.claimed_by ? `<div class="muted">by ${esc(it.claimed_by)}</div>` : ""}</td>
+      <td>${it.status_note ? `${esc(it.status_note)}${it.updated_by_role ? ` <span class="muted">(${esc(it.updated_by_role)})</span>` : ""}` : "—"}
+        ${isAdmin && it.status === "needs_info" ? `<div style="margin-top:6px"><button class="btn btn-xs" data-ireply="${esc(it.inbox_id)}">Reply</button></div>` : ""}
+        ${isAdmin && (it.status === "in_progress" || it.status === "needs_info") ? `<div style="margin-top:6px"><button class="btn btn-xs" data-ireq="${esc(it.inbox_id)}">Requeue</button></div>` : ""}
+      </td>
+    </tr>`).join("");
+
+  body.innerHTML = `
+    ${isAdmin ? `
+    <div style="margin-bottom:14px">
+      <h4>Post Requirement to Queue</h4>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="inbRepo" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)">${repoOpts}</select>
+          <select id="inbPrio" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)">
+            <option value="normal">normal</option><option value="high">high</option><option value="urgent">urgent</option><option value="low">low</option>
+          </select>
+          <input id="inbTitle" class="input" placeholder="Short title (e.g. Add webhook retry)" style="flex:1;min-width:180px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />
+        </div>
+        <textarea id="inbReq" rows="3" placeholder="Describe requirement or acceptance criteria..." style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)"></textarea>
+        <div><button id="inbSubmit" class="btn btn-primary">Add to Queue</button></div>
+      </div>
+    </div>` : ""}
+    <table class="data-table">
+      <thead><tr><th>Requirement</th><th>Project</th><th>Status</th><th>PM / Agent Note</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="4" class="muted">Inbox queue is empty.</td></tr>'}</tbody>
+    </table>`;
+
+  if (isAdmin) {
+    document.getElementById("inbSubmit")?.addEventListener("click", async () => {
+      const repo_id = document.getElementById("inbRepo").value;
+      const priority = document.getElementById("inbPrio").value;
+      const t = document.getElementById("inbTitle").value.trim();
+      const requirement = document.getElementById("inbReq").value.trim();
+      if (!repo_id || !t || !requirement) return;
+      const res = await fetch("/api/inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_id, title: t, requirement, priority }),
+      });
+      if (res.ok) await openInboxDrawer();
+    });
+    body.querySelectorAll("[data-ireply]").forEach((b) => b.addEventListener("click", async () => {
+      const note = window.prompt("Reply to agent question:") || "";
+      if (!note.trim()) return;
+      await fetch(`/api/inbox/${encodeURIComponent(b.dataset.ireply)}/reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note }),
+      });
+      await openInboxDrawer();
+    }));
+    body.querySelectorAll("[data-ireq]").forEach((b) => b.addEventListener("click", async () => {
+      await fetch(`/api/inbox/${encodeURIComponent(b.dataset.ireq)}/requeue`, { method: "POST" });
+      await openInboxDrawer();
+    }));
+  }
+}
+
+document.getElementById("inboxBtn").addEventListener("click", () => openInboxDrawer().catch(console.error));
 document.getElementById("teamBtn").addEventListener("click", () => openWorkspaceDrawer().catch(console.error));
 document.getElementById("orgSwitcher").addEventListener("change", async (e) => {
   await fetch("/api/orgs/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org_id: e.target.value }) });

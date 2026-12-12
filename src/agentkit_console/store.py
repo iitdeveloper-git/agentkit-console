@@ -194,6 +194,37 @@ SCHEMA_STATEMENTS = (
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS feature_inbox (
+        inbox_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        requirement TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'normal',
+        status TEXT NOT NULL DEFAULT 'queued',
+        created_by TEXT NOT NULL,
+        claimed_by TEXT NOT NULL DEFAULT '',
+        claimed_at TEXT,
+        status_note TEXT NOT NULL DEFAULT '',
+        updated_by_role TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS feature_inbox_events (
+        event_id TEXT PRIMARY KEY,
+        inbox_id TEXT NOT NULL,
+        org_id TEXT NOT NULL,
+        from_status TEXT NOT NULL DEFAULT '',
+        to_status TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -1000,3 +1031,129 @@ class ConsoleStore:
                 fetch="all",
             )
         return self._exec("SELECT * FROM approval_audit ORDER BY created_at DESC LIMIT ?", (limit,), fetch="all")
+
+    # ---- CEO Feature Inbox Queue ----
+
+    def create_inbox_item(
+        self,
+        *,
+        org_id: str,
+        repo_id: str,
+        title: str,
+        requirement: str,
+        priority: str = "normal",
+        created_by: str,
+    ) -> dict[str, Any]:
+        inbox_id = f"req_{secrets.token_hex(5)}"
+        now = _now_iso()
+        self._exec(
+            """
+            INSERT INTO feature_inbox (
+                inbox_id, org_id, repo_id, title, requirement, priority, status,
+                created_by, claimed_by, status_note, updated_by_role, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, '', '', 'admin', ?, ?)
+            """,
+            (inbox_id, org_id, repo_id, title.strip(), requirement.strip(), priority, created_by, now, now),
+        )
+        self._record_inbox_event(inbox_id, org_id, "", "queued", created_by, "admin", "Created")
+        return self.get_inbox_item(inbox_id, org_id=org_id) or {}
+
+    def _record_inbox_event(
+        self,
+        inbox_id: str,
+        org_id: str,
+        from_status: str,
+        to_status: str,
+        actor: str,
+        actor_role: str,
+        note: str = "",
+    ) -> None:
+        self._exec(
+            """
+            INSERT INTO feature_inbox_events (
+                event_id, inbox_id, org_id, from_status, to_status, actor, actor_role, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (f"iev_{secrets.token_hex(6)}", inbox_id, org_id, from_status, to_status, actor, actor_role, note.strip(), _now_iso()),
+        )
+
+    def list_inbox_events(self, inbox_id: str, *, org_id: str) -> list[dict[str, Any]]:
+        return self._exec(
+            "SELECT * FROM feature_inbox_events WHERE inbox_id = ? AND org_id = ? ORDER BY created_at ASC",
+            (inbox_id, org_id),
+            fetch="all",
+        )
+
+    def get_inbox_item(self, inbox_id: str, *, org_id: str | None = None) -> dict[str, Any] | None:
+        if org_id:
+            return self._exec("SELECT * FROM feature_inbox WHERE inbox_id = ? AND org_id = ?", (inbox_id, org_id), fetch="one")
+        return self._exec("SELECT * FROM feature_inbox WHERE inbox_id = ?", (inbox_id,), fetch="one")
+
+    def list_inbox_items(
+        self,
+        *,
+        org_id: str,
+        repo_id: str = "",
+        status: str = "",
+    ) -> list[dict[str, Any]]:
+        rows = self._exec("SELECT * FROM feature_inbox WHERE org_id = ? ORDER BY created_at DESC", (org_id,), fetch="all")
+        if repo_id:
+            rows = [r for r in rows if r["repo_id"] == repo_id]
+        if status:
+            rows = [r for r in rows if r["status"] == status]
+        return rows
+
+    def claim_inbox_item(self, inbox_id: str, *, org_id: str, repo_id: str, claimed_by: str) -> dict[str, Any] | None:
+        now = _now_iso()
+        cnt = self._exec(
+            """
+            UPDATE feature_inbox
+            SET status = 'in_progress', claimed_by = ?, claimed_at = ?, updated_by_role = 'agent', updated_at = ?
+            WHERE inbox_id = ? AND org_id = ? AND repo_id = ? AND status = 'queued'
+            """,
+            (claimed_by, now, now, inbox_id, org_id, repo_id),
+        )
+        if not cnt:
+            return None
+        self._record_inbox_event(inbox_id, org_id, "queued", "in_progress", claimed_by, "agent", "Claimed")
+        return self.get_inbox_item(inbox_id, org_id=org_id)
+
+    def requeue_inbox_item(self, inbox_id: str, *, org_id: str, actor: str, note: str = "Requeued by admin") -> dict[str, Any] | None:
+        cur = self.get_inbox_item(inbox_id, org_id=org_id)
+        if not cur:
+            return None
+        now = _now_iso()
+        self._exec(
+            """
+            UPDATE feature_inbox
+            SET status = 'queued', claimed_by = '', claimed_at = NULL, status_note = ?, updated_by_role = 'admin', updated_at = ?
+            WHERE inbox_id = ? AND org_id = ?
+            """,
+            (note.strip(), now, inbox_id, org_id),
+        )
+        self._record_inbox_event(inbox_id, org_id, cur["status"], "queued", actor, "admin", note)
+        return self.get_inbox_item(inbox_id, org_id=org_id)
+
+    def update_inbox_status(
+        self,
+        inbox_id: str,
+        *,
+        org_id: str,
+        repo_id: str | None = None,
+        status: str,
+        note: str = "",
+        role: str = "",
+        actor: str = "",
+    ) -> dict[str, Any] | None:
+        if status not in {"queued", "in_progress", "needs_info", "rejected", "done"}:
+            raise ValueError("Invalid inbox status")
+        cur = self.get_inbox_item(inbox_id, org_id=org_id)
+        if not cur or (repo_id and cur["repo_id"] != repo_id):
+            return None
+        now = _now_iso()
+        self._exec(
+            "UPDATE feature_inbox SET status = ?, status_note = ?, updated_by_role = ?, updated_at = ? WHERE inbox_id = ? AND org_id = ?",
+            (status, note.strip(), role.strip(), now, inbox_id, org_id),
+        )
+        self._record_inbox_event(inbox_id, org_id, cur["status"], status, actor or role or "agent", role or "agent", note)
+        return self.get_inbox_item(inbox_id, org_id=org_id)
