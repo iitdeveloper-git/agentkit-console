@@ -1,21 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  Bell,
   Bot,
   ExternalLink,
   FolderGit2,
+  Info,
   Kanban,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
   ShieldAlert,
   Sun,
   Users,
+  X,
 } from "lucide-react";
 import { apiGet, apiPost } from "./api";
 import { AgentCard } from "./components/AgentCard";
@@ -55,6 +60,11 @@ export function App() {
     localStorage.getItem("ak_theme") === "dark" ? "dark" : "light"
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem("ak_sidebar_collapsed") === "1"
+  );
+  const [loading, setLoading] = useState(true);
+  const [toastMsg, setToastMsg] = useState("");
   const [live, setLive] = useState(true);
   const [selectedRepo, setSelectedRepo] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -89,6 +99,15 @@ export function App() {
   const [noteKey, setNoteKey] = useState("builder");
   const [noteContent, setNoteContent] = useState("");
   const [noteError, setNoteError] = useState("");
+
+  useEffect(() => {
+    localStorage.setItem("ak_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
+  }, [sidebarCollapsed]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg((cur) => (cur === msg ? "" : cur)), 3500);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -131,6 +150,7 @@ export function App() {
     setMistakes(mk.mistakes || []);
     if (meRes) setMe(meRes);
     if (gh) setGhStatus(gh);
+    setLoading(false);
   }, [selectedRepo, includeHooks]);
 
   useEffect(() => {
@@ -259,13 +279,24 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+      <aside className={`sidebar ${sidebarOpen ? "open" : ""} ${sidebarCollapsed ? "collapsed" : ""}`}>
         <div className="brand-row">
-          <div className="brand-logo mono">AK</div>
-          <div>
-            <div className="brand-title">AgentKit</div>
-            <div className="brand-sub">Control Plane</div>
+          <div className="brand-left">
+            <div className="brand-logo mono">AK</div>
+            <div className="brand-text">
+              <div className="brand-title">AgentKit</div>
+              <div className="brand-sub">Control Plane</div>
+            </div>
           </div>
+          <button
+            type="button"
+            className="btn"
+            style={{ height: 28, padding: "0 6px" }}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => setSidebarCollapsed((v) => !v)}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+          </button>
         </div>
 
         <button
@@ -294,6 +325,7 @@ export function App() {
               <button
                 key={id}
                 type="button"
+                title={label}
                 className={`nav-btn ${page === id ? "active" : ""}`}
                 onClick={() => {
                   setPage(id);
@@ -302,9 +334,9 @@ export function App() {
               >
                 <span className="nav-btn-left">
                   <Icon size={16} />
-                  <span>{label}</span>
+                  <span className="nav-label">{label}</span>
                 </span>
-                {count !== null && <span className="pill mono">{count}</span>}
+                {count !== null && <span className="pill mono nav-count">{count}</span>}
               </button>
             );
           })}
@@ -313,6 +345,7 @@ export function App() {
         <div className="sidebar-utils">
           <button
             type="button"
+            title="Ingest Tokens"
             className="nav-btn"
             onClick={() => {
               setTokensOpen(true);
@@ -321,24 +354,25 @@ export function App() {
           >
             <span className="nav-btn-left">
               <KeyRound size={15} />
-              <span>Ingest Tokens</span>
+              <span className="nav-label">Ingest Tokens</span>
             </span>
           </button>
 
           <button
             type="button"
+            title={theme === "light" ? "Dark Theme" : "Light Theme"}
             className="nav-btn"
             onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
           >
             <span className="nav-btn-left">
               {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-              <span>{theme === "light" ? "Dark Theme" : "Light Theme"}</span>
+              <span className="nav-label">{theme === "light" ? "Dark Theme" : "Light Theme"}</span>
             </span>
           </button>
 
           {me?.authenticated && (
             <div className="sidebar-user-row">
-              <div style={{ minWidth: 0 }}>
+              <div className="sidebar-user-meta" style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {me.user?.name || me.user?.email || "Owner"}
                 </div>
@@ -405,13 +439,31 @@ export function App() {
           <div className="topbar-actions">
             <button
               type="button"
+              className="btn"
+              title="Items needing attention"
+              onClick={() => setPage("overview")}
+            >
+              <Bell size={14} />
+              <span className="mono">{(overview?.attention || []).length}</span>
+            </button>
+
+            <button
+              type="button"
               className={`btn ${live ? "pill-green" : ""}`}
               onClick={() => setLive((v) => !v)}
             >
               ● {live ? "Live 15s" : "Paused"}
             </button>
 
-            <button type="button" className="btn" onClick={refreshAll} title="Refresh">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                refreshAll();
+                showToast("Refreshed workspace telemetry");
+              }}
+              title="Refresh"
+            >
               <RefreshCw size={14} />
             </button>
 
@@ -430,22 +482,42 @@ export function App() {
           <div className="page-body">
             <div className="page-head">
               <div>
+                <div className="breadcrumb mono">
+                  <span>Control Plane</span> / <span>Overview</span>
+                </div>
                 <h1 className="page-head-title">Executive Overview</h1>
                 <p className="page-head-sub">Live team health, pending decisions, and CEO inbox queue</p>
               </div>
             </div>
+            {loading ? (
+              <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div className="skeleton-line" style={{ width: "35%" }} />
+                <div className="skeleton-line" style={{ width: "75%" }} />
+                <div className="skeleton-line" style={{ width: "55%" }} />
+              </div>
+            ) : (
             <section className="kpi-grid">
-              <div className="kpi-card">
-                <span className="kpi-label mono">TASKS DONE</span>
+              <button type="button" className="kpi-card" onClick={() => setPage("tasks")}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kpi-label mono">TASKS DONE</span>
+                  <span title="Completed tasks synced from GitHub and local queues">
+                    <Info size={12} color="var(--text-dim)" />
+                  </span>
+                </div>
                 <span className="kpi-value mono">{kpis?.done_tasks ?? doneTasks.length}</span>
                 <div className="kpi-bar" style={{ background: "var(--accent)" }} />
                 <span className="kpi-sub">
                   {kpis?.open_tasks ?? 0} open · {kpis?.waiting_owner_tasks ?? waitingTasks.length} needs decision
                 </span>
-              </div>
+              </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label mono">FIRST-PASS</span>
+              <button type="button" className="kpi-card" onClick={() => setPage("quality")}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kpi-label mono">FIRST-PASS</span>
+                  <span title="Percentage of reviewed PRs approved on the first review round">
+                    <Info size={12} color="var(--text-dim)" />
+                  </span>
+                </div>
                 <span className="kpi-value mono">
                   {kpis?.first_pass_pct !== null && kpis?.first_pass_pct !== undefined
                     ? `${kpis.first_pass_pct}%`
@@ -453,10 +525,15 @@ export function App() {
                 </span>
                 <div className="kpi-bar" style={{ background: "var(--amber)" }} />
                 <span className="kpi-sub">Approved on 1st review</span>
-              </div>
+              </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label mono">TRACKING QUALITY</span>
+              <button type="button" className="kpi-card" onClick={() => setPage("quality")}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kpi-label mono">TRACKING QUALITY</span>
+                  <span title="Share of post-fix events attributed to a concrete agent role">
+                    <Info size={12} color="var(--text-dim)" />
+                  </span>
+                </div>
                 <span className="kpi-value mono">
                   {(kpis?.attribution?.post_fix?.role_pct ?? kpis?.role_attributed_pct) !== null &&
                   (kpis?.attribution?.post_fix?.role_pct ?? kpis?.role_attributed_pct) !== undefined
@@ -471,19 +548,29 @@ export function App() {
                     ? ` (${kpis.attribution.pre_fix.role_pct}% legacy)`
                     : ""}
                 </span>
-              </div>
+              </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label mono">GUARDRAIL BLOCKS</span>
+              <button type="button" className="kpi-card" onClick={() => setPage("activity")}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kpi-label mono">GUARDRAIL BLOCKS</span>
+                  <span title="Enforcement blocks triggered by guard-check across sessions">
+                    <Info size={12} color="var(--text-dim)" />
+                  </span>
+                </div>
                 <span className="kpi-value mono">{kpis?.guardrail_blocks ?? 0}</span>
                 <div className="kpi-bar" style={{ background: "var(--rose)" }} />
                 <span className="kpi-sub">
                   {kpis?.enforcement_overrides ?? overview?.owner_activity?.total ?? 0} owner actions
                 </span>
-              </div>
+              </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label mono">RUN COST (7D)</span>
+              <button type="button" className="kpi-card" onClick={() => setPage("agents")}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kpi-label mono">RUN COST (7D)</span>
+                  <span title="Recorded model execution cost across agent runs">
+                    <Info size={12} color="var(--text-dim)" />
+                  </span>
+                </div>
                 <span className="kpi-value mono">
                   {kpis?.has_token_data && kpis?.cost_usd !== null && kpis?.cost_usd !== undefined
                     ? `$${kpis.cost_usd.toFixed(2)}`
@@ -493,8 +580,9 @@ export function App() {
                 <span className="kpi-sub">
                   {kpis?.total_events ? `${kpis.total_events} total events` : "Claude + Gemini"}
                 </span>
-              </div>
+              </button>
             </section>
+            )}
 
             <section className="panel">
               <div className="panel-header">
@@ -1150,15 +1238,35 @@ export function App() {
         open={ceoModalOpen}
         projects={projects}
         onClose={() => setCeoModalOpen(false)}
-        onCreated={refreshAll}
+        onCreated={() => {
+          refreshAll();
+          showToast("CEO requirement queued for agent pickup");
+        }}
       />
       <WorkspaceDrawer
         open={wsOpen}
         ghStatus={ghStatus}
         onClose={() => setWsOpen(false)}
-        onSynced={refreshAll}
+        onSynced={() => {
+          refreshAll();
+          showToast("GitHub repository synced");
+        }}
       />
       <TokensModal open={tokensOpen} projects={projects} onClose={() => setTokensOpen(false)} />
+
+      {toastMsg && (
+        <div className="toast-banner" role="status">
+          <span style={{ color: "var(--accent)" }}>✓ {toastMsg}</span>
+          <button
+            type="button"
+            className="btn"
+            style={{ height: 24, padding: "0 6px" }}
+            onClick={() => setToastMsg("")}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
 
       {searchOpen && (
         <div className="modal-backdrop" onClick={() => setSearchOpen(false)}>

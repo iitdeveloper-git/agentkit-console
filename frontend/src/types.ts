@@ -6,7 +6,7 @@ export type PageId =
   | "activity"
   | "projects";
 
-export type AgentStatus = "working" | "waiting" | "blocked" | "idle" | "stale";
+export type AgentStatus = "working" | "waiting" | "blocked" | "failed" | "idle" | "stale";
 
 export interface ModelRow {
   model: string;

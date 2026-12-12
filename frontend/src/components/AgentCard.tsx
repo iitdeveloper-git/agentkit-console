@@ -6,6 +6,7 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
   working: { label: "● Working", cls: "pill-green" },
   waiting: { label: "◐ Waiting", cls: "pill-amber" },
   blocked: { label: "■ Blocked", cls: "pill-rose" },
+  failed: { label: "✕ Failed", cls: "pill-rose" },
   stale: { label: "◌ Stale", cls: "pill-rose" },
   idle: { label: "○ Idle", cls: "" },
 };
