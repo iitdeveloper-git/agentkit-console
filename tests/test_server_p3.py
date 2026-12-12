@@ -180,10 +180,14 @@ def test_self_service_tokens_api_and_developer_isolation(tmp_path) -> None:
     own_tok_id = r_own.json()["record"]["token_id"]
     own_raw = r_own.json()["token"]
 
-    r_dev = dev_client.post("/api/tokens", json={"repo_id": "agentkit", "developer_id": "spoofed", "role": "owner"})
+    inv = owner_client.post("/api/orgs/invites", json={"email": "dev@iitdeveloper.com", "role": "member"})
+    assert inv.status_code == 200
+    assert dev_client.post("/api/orgs/invites/accept", json={"token": inv.json()["invite_token"]}).status_code == 200
+
+    r_dev = dev_client.post("/api/tokens", json={"repo_id": "agentkit", "developer_id": "spoofed", "role": "admin"})
     assert r_dev.status_code == 200
     assert r_dev.json()["record"]["developer_id"] == "dev@iitdeveloper.com"
-    assert r_dev.json()["record"]["role"] == "developer"
+    assert r_dev.json()["record"]["role"] == "member"
 
     # Developer only sees their own token, cannot revoke owner's token
     assert len(dev_client.get("/api/tokens").json()["tokens"]) == 1
@@ -229,3 +233,51 @@ def test_sendrin_dispatch_matches_docs_api_contract(monkeypatch) -> None:
     assert captured["json"]["channel"] == "email"
     assert captured["json"]["recipient"] == {"email": "ravi@iitdeveloper.com"}
     assert captured["json"]["data"]["title"] == "Stale builder"
+
+
+def test_multi_tenant_org_isolation_invites_and_rbac(tmp_path) -> None:
+    store = _make_store(tmp_path)
+    iam = IAMConfig(
+        issuer="https://auth.iitdeveloper.com/realms/iitd",
+        client_id="agentkit-console",
+        client_secret="secret",
+        redirect_uri="https://agentkit.iitdeveloper.com/auth/callback",
+        session_secret="test-session-secret",
+        owner_emails=frozenset({"ceo@acme.io"}),
+        cto_emails=frozenset(),
+    )
+    app = create_app(store=store, iam_config=iam)
+    ceo = TestClient(app)
+    stranger = TestClient(app)
+    teammate = TestClient(app)
+
+    ceo.cookies.set(COOKIE_NAME, sign_session({"sub": "s1", "email": "ceo@acme.io", "name": "CEO", "role": "owner"}, iam.session_secret))
+    stranger.cookies.set(COOKIE_NAME, sign_session({"sub": "s2", "email": "other@other.io", "name": "Other", "role": "developer"}, iam.session_secret))
+    teammate.cookies.set(COOKIE_NAME, sign_session({"sub": "s3", "email": "dev@acme.io", "name": "Dev", "role": "developer"}, iam.session_secret))
+
+    # CEO creates a project in default org
+    r_proj = ceo.post("/api/projects", json={"repo_id": "acme-api", "display_name": "Acme API"})
+    assert r_proj.status_code == 200
+    ceo_org_id = r_proj.json()["project"]["org_id"]
+
+    # Stranger gets their own isolated workspace and cannot see Acme API or switch into ceo_org_id
+    assert [r["repo_id"] for r in stranger.get("/api/repos").json()["repos"]] == []
+    assert stranger.get("/api/overview", headers={"X-Org-Id": ceo_org_id}).status_code == 403
+
+    # CEO invites teammate as readonly -> teammate accepts -> cannot create tokens or invite others
+    inv = ceo.post("/api/orgs/invites", json={"email": "dev@acme.io", "role": "readonly"})
+    assert inv.status_code == 200
+    inv_tok = inv.json()["invite_token"]
+
+    assert teammate.post("/api/orgs/invites/accept", json={"token": inv_tok}).status_code == 200
+    assert [r["repo_id"] for r in teammate.get("/api/repos", headers={"X-Org-Id": ceo_org_id}).json()["repos"]] == ["acme-api"]
+    assert teammate.post("/api/tokens", json={"repo_id": "acme-api"}, headers={"X-Org-Id": ceo_org_id}).status_code == 403
+    assert teammate.post("/api/projects", json={"repo_id": "hack"}, headers={"X-Org-Id": ceo_org_id}).status_code == 403
+
+    # CEO upgrades teammate to member -> teammate can now create own token, still cannot add projects
+    members = ceo.get("/api/orgs/members", headers={"X-Org-Id": ceo_org_id}).json()["members"]
+    dev_uid = next(m["user_id"] for m in members if m["email"] == "dev@acme.io")
+    assert ceo.patch(f"/api/orgs/members/{dev_uid}", json={"role": "member"}, headers={"X-Org-Id": ceo_org_id}).status_code == 200
+    assert teammate.post("/api/tokens", json={"repo_id": "acme-api"}, headers={"X-Org-Id": ceo_org_id}).status_code == 200
+    assert teammate.post("/api/projects", json={"repo_id": "hack"}, headers={"X-Org-Id": ceo_org_id}).status_code == 403
+    store.close()

@@ -30,7 +30,7 @@ from agentkit_console.reader import (
     read_tech_review_file,
     resolve_repo_configs,
 )
-from agentkit_console.store import ConsoleStore
+from agentkit_console.store import DEFAULT_ORG_ID, HUMAN_ROLES, ConsoleStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -79,7 +79,39 @@ def create_app(
                     return JSONResponse({"detail": "Authentication required"}, status_code=401)
                 return RedirectResponse(url="/auth/login", status_code=302)
             request.state.user = user
+            if active_store is not None:
+                email = str(user.get("email") or "").strip().lower()
+                is_def_owner = user.get("role") == "owner" or (email and email in iam.owner_emails)
+                db_user, orgs = active_store.ensure_user_and_workspace(
+                    iam_sub=str(user.get("sub") or ""),
+                    email=email or f"{user.get('sub', 'user')}@local",
+                    name=str(user.get("name") or email or "User"),
+                    is_default_owner=bool(is_def_owner),
+                )
+                req_org = (
+                    request.headers.get("x-org-id")
+                    or request.query_params.get("org_id")
+                    or request.cookies.get("agentkit_active_org")
+                    or ""
+                ).strip()
+                if req_org:
+                    active_org = next((o for o in orgs if o["org_id"] == req_org), None)
+                    if not active_org:
+                        return JSONResponse({"detail": "Not a member of this workspace"}, status_code=403)
+                else:
+                    active_org = orgs[0]
+                request.state.db_user = db_user
+                request.state.orgs = orgs
+                request.state.active_org = active_org
+                request.state.org_role = active_org["role"]
         return await call_next(request)
+
+    def _active_org_id(request: Request | None = None) -> str:
+        if request is not None:
+            org = getattr(request.state, "active_org", None)
+            if org:
+                return str(org["org_id"])
+        return DEFAULT_ORG_ID
 
     def _snapshot(
         repo: str | None = None,
@@ -88,10 +120,13 @@ def create_app(
         cat: str | None = None,
         rule: str | None = None,
         q: str | None = None,
+        request: Request | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if active_store is not None:
-            full = active_store.build_server_snapshot()
+            oid = _active_org_id(request)
+            full = active_store.build_server_snapshot(org_id=oid)
             filtered = active_store.build_server_snapshot(
+                org_id=oid,
                 repo_filter=repo or "",
                 role_filter=role or "",
                 stage_filter=stage or "",
@@ -154,27 +189,167 @@ def create_app(
     @app.get("/api/me")
     def me(request: Request) -> dict[str, Any]:
         user = getattr(request.state, "user", None)
+        active_org = getattr(request.state, "active_org", None)
+        orgs = getattr(request.state, "orgs", [])
         return {
             "authenticated": bool(user),
             "user": user,
             "iam_enabled": iam.enabled,
             "server_mode": active_store is not None,
+            "orgs": orgs,
+            "active_org": active_org,
+            "org_role": getattr(request.state, "org_role", "admin" if not iam.enabled else "readonly"),
         }
 
-    def _current_actor(request: Request) -> tuple[str, str]:
+    def _current_actor(request: Request) -> tuple[str, str, str]:
         user = getattr(request.state, "user", None)
+        oid = _active_org_id(request)
         if user:
             dev_id = str(user.get("email") or user.get("name") or "user")
-            return dev_id, str(user.get("role") or "developer")
-        return "owner", "owner"
+            org_role = str(getattr(request.state, "org_role", "") or user.get("role") or "member")
+            if org_role == "owner":
+                org_role = "admin"
+            return dev_id, org_role, oid
+        return "owner", "admin", oid
+
+    def _require_admin(request: Request) -> tuple[str, str]:
+        _, role, oid = _current_actor(request)
+        if role != "admin":
+            raise HTTPException(status_code=403, detail="Admin role required")
+        return role, oid
+
+    @app.post("/api/orgs")
+    async def create_org_endpoint(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        db_user = getattr(request.state, "db_user", None)
+        if not db_user:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        body = await request.json()
+        name = str((body or {}).get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Workspace name is required")
+        org = active_store.create_org(db_user["user_id"], name)
+        resp = JSONResponse({"org": org})
+        resp.set_cookie("agentkit_active_org", org["org_id"], httponly=True, samesite="lax")
+        return resp
+
+    @app.post("/api/orgs/switch")
+    async def switch_org_endpoint(request: Request):
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        orgs = getattr(request.state, "orgs", [])
+        body = await request.json()
+        org_id = str((body or {}).get("org_id") or "").strip()
+        target = next((o for o in orgs if o["org_id"] == org_id), None)
+        if not target:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace")
+        resp = JSONResponse({"active_org": target})
+        resp.set_cookie("agentkit_active_org", target["org_id"], httponly=True, samesite="lax")
+        return resp
+
+    @app.get("/api/orgs/members")
+    def list_org_members_endpoint(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        _, role, oid = _current_actor(request)
+        members = active_store.list_org_members(oid)
+        invites = active_store.list_invites(oid) if role == "admin" else []
+        return {"org_id": oid, "members": members, "invites": invites}
+
+    @app.post("/api/orgs/invites")
+    async def create_invite_endpoint(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        _, oid = _require_admin(request)
+        dev_id, _, _ = _current_actor(request)
+        body = await request.json()
+        email = str((body or {}).get("email") or "").strip().lower()
+        role = str((body or {}).get("role") or "member").strip().lower()
+        if not email or role not in HUMAN_ROLES:
+            raise HTTPException(status_code=400, detail="Valid email and role (admin|member|readonly) required")
+        raw_tok, inv = active_store.create_invite(oid, email, role, dev_id)
+        return {"invite_token": raw_tok, "invite": inv}
+
+    @app.post("/api/orgs/invites/accept")
+    async def accept_invite_endpoint(request: Request):
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        db_user = getattr(request.state, "db_user", None)
+        if not db_user:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        body = await request.json()
+        raw_tok = str((body or {}).get("token") or "").strip()
+        res = active_store.accept_invite(raw_tok, db_user["user_id"], db_user["email"])
+        if not res:
+            raise HTTPException(status_code=400, detail="Invalid, expired, or mismatched invite token")
+        resp = JSONResponse({"accepted": True, **res})
+        resp.set_cookie("agentkit_active_org", res["org_id"], httponly=True, samesite="lax")
+        return resp
+
+    @app.patch("/api/orgs/members/{user_id}")
+    async def update_member_role_endpoint(user_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        _, oid = _require_admin(request)
+        body = await request.json()
+        role = str((body or {}).get("role") or "").strip().lower()
+        try:
+            ok = active_store.update_member_role(oid, user_id, role)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=404, detail="Member not found")
+        return {"updated": True, "user_id": user_id, "role": role}
+
+    @app.delete("/api/orgs/members/{user_id}")
+    def remove_member_endpoint(user_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Orgs API is only enabled in server mode")
+        _, oid = _require_admin(request)
+        try:
+            ok = active_store.remove_member(oid, user_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=404, detail="Member not found")
+        return {"removed": True, "user_id": user_id}
+
+    @app.post("/api/projects")
+    async def create_project_endpoint(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Projects API is only enabled in server mode")
+        _, oid = _require_admin(request)
+        dev_id, _, _ = _current_actor(request)
+        body = await request.json()
+        repo_id = str((body or {}).get("repo_id") or "").strip()
+        if not repo_id:
+            raise HTTPException(status_code=400, detail="repo_id is required")
+        display_name = str((body or {}).get("display_name") or repo_id).strip()
+        product_name = str((body or {}).get("product_name") or display_name).strip()
+        profile = str((body or {}).get("profile") or "standard").strip().lower()
+        proj = active_store.upsert_project(repo_id, display_name, product_name, profile, dev_id, org_id=oid)
+        raw_tok, tok_rec = active_store.create_token(repo_id, dev_id, role="admin", org_id=oid)
+        return {"project": proj, "ingest_token": raw_tok, "token_record": tok_rec}
+
+    @app.delete("/api/projects/{repo_id}")
+    def delete_project_endpoint(repo_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Projects API is only enabled in server mode")
+        _, oid = _require_admin(request)
+        if not active_store.delete_project(oid, repo_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        return {"deleted": True, "repo_id": repo_id}
 
     @app.get("/api/tokens")
     def list_tokens(request: Request) -> dict[str, Any]:
         if active_store is None:
             raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
-        dev_id, role = _current_actor(request)
-        rows = active_store.list_tokens()
-        if role != "owner":
+        dev_id, role, oid = _current_actor(request)
+        if role == "readonly":
+            return {"tokens": []}
+        rows = active_store.list_tokens(org_id=oid)
+        if role != "admin":
             rows = [r for r in rows if r["developer_id"] == dev_id]
         return {"tokens": rows}
 
@@ -182,30 +357,34 @@ def create_app(
     async def create_token_endpoint(request: Request) -> dict[str, Any]:
         if active_store is None:
             raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
-        dev_id, actor_role = _current_actor(request)
+        dev_id, actor_role, oid = _current_actor(request)
+        if actor_role == "readonly":
+            raise HTTPException(status_code=403, detail="Read-only members cannot create ingest tokens")
         body = await request.json()
         repo_id = str((body or {}).get("repo_id") or "").strip()
         if not repo_id:
             raise HTTPException(status_code=400, detail="repo_id is required")
         target_dev = str((body or {}).get("developer_id") or dev_id).strip()
         target_role = str((body or {}).get("role") or actor_role).strip()
-        if actor_role != "owner":
+        if actor_role != "admin":
             target_dev = dev_id
             target_role = actor_role
-        raw_token, rec = active_store.create_token(repo_id, target_dev, role=target_role)
+        raw_token, rec = active_store.create_token(repo_id, target_dev, role=target_role, org_id=oid)
         return {"token": raw_token, "record": rec}
 
     @app.post("/api/tokens/{token_id}/rotate")
     def rotate_token_endpoint(token_id: str, request: Request) -> dict[str, Any]:
         if active_store is None:
             raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
-        dev_id, actor_role = _current_actor(request)
-        existing = next((t for t in active_store.list_tokens() if t["token_id"] == token_id), None)
+        dev_id, actor_role, oid = _current_actor(request)
+        if actor_role == "readonly":
+            raise HTTPException(status_code=403, detail="Read-only members cannot rotate ingest tokens")
+        existing = next((t for t in active_store.list_tokens(org_id=oid) if t["token_id"] == token_id), None)
         if not existing:
             raise HTTPException(status_code=404, detail="Token not found")
-        if actor_role != "owner" and existing["developer_id"] != dev_id:
-            raise HTTPException(status_code=403, detail="Cannot rotate another developer's token")
-        res = active_store.rotate_token(token_id)
+        if actor_role != "admin" and existing["developer_id"] != dev_id:
+            raise HTTPException(status_code=403, detail="Cannot rotate another member's token")
+        res = active_store.rotate_token(token_id, org_id=oid)
         assert res is not None
         raw_token, rec = res
         return {"token": raw_token, "record": rec}
@@ -214,13 +393,15 @@ def create_app(
     def revoke_token_endpoint(token_id: str, request: Request) -> dict[str, Any]:
         if active_store is None:
             raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
-        dev_id, actor_role = _current_actor(request)
-        existing = next((t for t in active_store.list_tokens() if t["token_id"] == token_id), None)
+        dev_id, actor_role, oid = _current_actor(request)
+        if actor_role == "readonly":
+            raise HTTPException(status_code=403, detail="Read-only members cannot revoke ingest tokens")
+        existing = next((t for t in active_store.list_tokens(org_id=oid) if t["token_id"] == token_id), None)
         if not existing:
             raise HTTPException(status_code=404, detail="Token not found")
-        if actor_role != "owner" and existing["developer_id"] != dev_id:
-            raise HTTPException(status_code=403, detail="Cannot revoke another developer's token")
-        active_store.revoke_token(token_id)
+        if actor_role != "admin" and existing["developer_id"] != dev_id:
+            raise HTTPException(status_code=403, detail="Cannot revoke another member's token")
+        active_store.revoke_token(token_id, org_id=oid)
         return {"revoked": True, "token_id": token_id}
 
     @app.post("/api/v1/ingest")
@@ -246,6 +427,7 @@ def create_app(
 
     @app.get("/api/overview")
     def overview(
+        request: Request,
         repo: str | None = Query(default=None),
         role: str | None = Query(default=None),
         stage: str | None = Query(default=None),
@@ -253,7 +435,7 @@ def create_app(
         rule: str | None = Query(default=None),
         q: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        full, snap = _snapshot(repo, role, stage, cat, rule, q)
+        full, snap = _snapshot(repo, role, stage, cat, rule, q, request=request)
         return {
             "mode": snap["mode"],
             "overview": snap["overview"],
@@ -266,19 +448,20 @@ def create_app(
         }
 
     @app.get("/api/repos")
-    def repos() -> dict[str, Any]:
-        _, snap = _snapshot()
+    def repos(request: Request) -> dict[str, Any]:
+        _, snap = _snapshot(request=request)
         return {"repos": snap["repos"]}
 
     @app.get("/api/tasks")
     def tasks(
+        request: Request,
         repo: str | None = Query(default=None),
         role: str | None = Query(default=None),
         status: str | None = Query(default=None),
         risk: str | None = Query(default=None),
         q: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        _, snap = _snapshot(repo=repo, role=role, stage=status, q=q)
+        _, snap = _snapshot(repo=repo, role=role, stage=status, q=q, request=request)
         rows = snap["tasks"]
         if risk:
             rows = [t for t in rows if t["risk"].lower() == risk.lower()]
@@ -286,12 +469,13 @@ def create_app(
 
     @app.get("/api/events")
     def events(
+        request: Request,
         repo: str | None = Query(default=None),
         role: str | None = Query(default=None),
         include_hooks: bool = Query(default=False),
         limit: int = Query(default=250, ge=1, le=2000),
     ) -> dict[str, Any]:
-        _, snap = _snapshot(repo=repo, role=role)
+        _, snap = _snapshot(repo=repo, role=role, request=request)
         rows = snap["events"]
         if not include_hooks:
             rows = [e for e in rows if not is_hook_telemetry(e["event_type"])]
@@ -299,12 +483,13 @@ def create_app(
 
     @app.get("/api/scorecard")
     def scorecard(
+        request: Request,
         repo: str | None = Query(default=None),
         role: str | None = Query(default=None),
         cat: str | None = Query(default=None),
         rule: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        _, snap = _snapshot(repo=repo, role=role, cat=cat, rule=rule)
+        _, snap = _snapshot(repo=repo, role=role, cat=cat, rule=rule, request=request)
         return {
             "overview": snap["overview"],
             "scorecard": snap["scorecard"],
@@ -319,11 +504,12 @@ def create_app(
 
     @app.get("/api/mistakes")
     def mistakes(
+        request: Request,
         repo: str | None = Query(default=None),
         role: str | None = Query(default=None),
         category: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        _, snap = _snapshot(repo=repo, role=role, cat=category)
+        _, snap = _snapshot(repo=repo, role=role, cat=category, request=request)
         return {"mistakes": snap["mistakes"]}
 
     @app.get("/api/discussion")

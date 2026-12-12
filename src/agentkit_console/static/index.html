@@ -45,6 +45,7 @@
             <span>Jump to task or agent...</span>
             <span class="kbd">⌘K</span>
           </button>
+          <select id="orgSwitcher" class="hidden" aria-label="Workspace"></select>
           <select id="repoFilter" aria-label="Filter by Project"></select>
         </div>
         <div class="topbar-right">
@@ -56,6 +57,7 @@
             <input type="checkbox" id="autoRefresh" checked />
             <span>Live (15s)</span>
           </label>
+          <button id="teamBtn" class="btn hidden" title="Workspace, Team & Projects"><i data-lucide="users"></i><span>Workspace</span></button>
           <button id="tokensBtn" class="btn hidden" title="Profile & Ingest Tokens"><i data-lucide="key"></i><span>Tokens</span></button>
           <span id="userBadge" class="toggle-chip hidden"></span>
           <button id="logoutBtn" class="btn hidden" title="Sign out"><i data-lucide="log-out"></i><span>Logout</span></button>

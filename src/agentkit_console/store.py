@@ -1,10 +1,11 @@
-"""Server-mode persistence store (PostgreSQL via psycopg, or SQLite for tests)."""
+"""Server-mode persistence store (PostgreSQL via psycopg, or SQLite for tests) with multi-tenant orgs & RBAC."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import re
 import secrets
 import sqlite3
 from collections import Counter
@@ -13,6 +14,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from agentkit_console.reader import is_hook_telemetry
+
+HUMAN_ROLES = ("admin", "member", "readonly")
+DEFAULT_ORG_ID = "org_iitdeveloper"
 
 ALLOWED_INGEST_FIELDS = (
     "schema_version",
@@ -41,12 +45,55 @@ SYSTEM_AGENTS = {"orchestrator", "git-hook", "run-loop", "self-test", "system"}
 
 SCHEMA_STATEMENTS = (
     """
+    CREATE TABLE IF NOT EXISTS orgs (
+        org_id TEXT PRIMARY KEY,
+        slug TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        user_id TEXT PRIMARY KEY,
+        iam_sub TEXT,
+        email TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS org_members (
+        org_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
+        invited_by TEXT NOT NULL DEFAULT '',
+        joined_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, user_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS org_invites (
+        invite_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
+        token_hash TEXT UNIQUE NOT NULL,
+        invited_by TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        accepted_at TEXT
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS projects (
         repo_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL DEFAULT 'org_iitdeveloper',
         display_name TEXT NOT NULL,
         product_name TEXT NOT NULL,
         profile TEXT NOT NULL DEFAULT 'standard',
         owner TEXT NOT NULL DEFAULT '',
+        onboarding_mode TEXT NOT NULL DEFAULT 'manual',
+        github_repo_full_name TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
     )
     """,
@@ -54,9 +101,10 @@ SCHEMA_STATEMENTS = (
     CREATE TABLE IF NOT EXISTS ingest_tokens (
         token_id TEXT PRIMARY KEY,
         token_hash TEXT UNIQUE NOT NULL,
+        org_id TEXT NOT NULL DEFAULT 'org_iitdeveloper',
         repo_id TEXT NOT NULL,
         developer_id TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'developer',
+        role TEXT NOT NULL DEFAULT 'member',
         scope TEXT NOT NULL DEFAULT 'ingest',
         created_at TEXT NOT NULL,
         revoked_at TEXT,
@@ -66,6 +114,7 @@ SCHEMA_STATEMENTS = (
     """
     CREATE TABLE IF NOT EXISTS events (
         event_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL DEFAULT 'org_iitdeveloper',
         schema_version TEXT NOT NULL,
         ts TEXT NOT NULL,
         repo_id TEXT NOT NULL,
@@ -92,6 +141,7 @@ SCHEMA_STATEMENTS = (
     """
     CREATE TABLE IF NOT EXISTS alert_log (
         alert_key TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL DEFAULT 'org_iitdeveloper',
         channel TEXT NOT NULL,
         severity TEXT NOT NULL,
         title TEXT NOT NULL,
@@ -111,9 +161,15 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def _slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s[:40] or "workspace"
+
+
 @dataclass(frozen=True)
 class TokenRecord:
     token_id: str
+    org_id: str
     repo_id: str
     developer_id: str
     role: str
@@ -163,14 +219,189 @@ class ConsoleStore:
             return [dict(r) for r in cur.fetchall()]
         return cur.rowcount
 
+    def _ensure_column(self, table: str, col: str, ddl_type: str) -> None:
+        if self.is_postgres:
+            self._exec(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl_type}")
+            return
+        cols = {r["name"] for r in self._exec(f"PRAGMA table_info({table})", fetch="all")}
+        if col not in cols:
+            self._exec(f"ALTER TABLE {table} ADD COLUMN {col} {ddl_type}")
+
     def init_schema(self) -> None:
         for stmt in SCHEMA_STATEMENTS:
             self._exec(stmt)
+        # Safe migrations for pre-Phase-1 tables
+        self._ensure_column("projects", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
+        self._ensure_column("projects", "onboarding_mode", "TEXT NOT NULL DEFAULT 'manual'")
+        self._ensure_column("projects", "github_repo_full_name", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column("ingest_tokens", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
+        self._ensure_column("events", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
+        self._ensure_column("alert_log", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
+        self.ensure_default_org()
 
     def close(self) -> None:
         if self._sqlite_conn is not None:
             self._sqlite_conn.close()
             self._sqlite_conn = None
+
+    # ---- Orgs, Users, Members & Invites (Phase 1 RBAC) ----
+
+    def ensure_default_org(self) -> dict[str, Any]:
+        existing = self._exec("SELECT * FROM orgs WHERE org_id = ?", (DEFAULT_ORG_ID,), fetch="one")
+        if existing:
+            return existing
+        now = _now_iso()
+        self._exec(
+            "INSERT INTO orgs (org_id, slug, name, owner_user_id, created_at) VALUES (?, ?, ?, ?, ?)",
+            (DEFAULT_ORG_ID, "iitdeveloper", "IITDeveloper", "", now),
+        )
+        return {"org_id": DEFAULT_ORG_ID, "slug": "iitdeveloper", "name": "IITDeveloper", "owner_user_id": "", "created_at": now}
+
+    def ensure_user_and_workspace(
+        self,
+        *,
+        iam_sub: str,
+        email: str,
+        name: str,
+        is_default_owner: bool = False,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        email_norm = email.strip().lower()
+        now = _now_iso()
+        user = self._exec("SELECT * FROM users WHERE email = ?", (email_norm,), fetch="one")
+        if not user:
+            uid = f"usr_{secrets.token_hex(6)}"
+            self._exec(
+                "INSERT INTO users (user_id, iam_sub, email, name, created_at) VALUES (?, ?, ?, ?, ?)",
+                (uid, iam_sub, email_norm, name or email_norm, now),
+            )
+            user = {"user_id": uid, "iam_sub": iam_sub, "email": email_norm, "name": name or email_norm, "created_at": now}
+        elif (iam_sub and user.get("iam_sub") != iam_sub) or (name and user.get("name") != name):
+            self._exec(
+                "UPDATE users SET iam_sub = COALESCE(NULLIF(?, ''), iam_sub), name = COALESCE(NULLIF(?, ''), name) WHERE user_id = ?",
+                (iam_sub, name, user["user_id"]),
+            )
+            user["name"] = name or user["name"]
+
+        if is_default_owner:
+            mem = self._exec(
+                "SELECT * FROM org_members WHERE org_id = ? AND user_id = ?",
+                (DEFAULT_ORG_ID, user["user_id"]),
+                fetch="one",
+            )
+            if not mem:
+                self._exec(
+                    "INSERT INTO org_members (org_id, user_id, role, invited_by, joined_at) VALUES (?, ?, 'admin', 'system', ?)",
+                    (DEFAULT_ORG_ID, user["user_id"], now),
+                )
+
+        orgs = self.list_user_orgs(user["user_id"])
+        if not orgs:
+            self.create_org(user["user_id"], f"{(name or email_norm.split('@')[0]).strip()}'s Workspace")
+            orgs = self.list_user_orgs(user["user_id"])
+        return user, orgs
+
+    def list_user_orgs(self, user_id: str) -> list[dict[str, Any]]:
+        return self._exec(
+            """
+            SELECT o.org_id, o.slug, o.name, o.owner_user_id, o.created_at, m.role
+            FROM orgs o
+            JOIN org_members m ON m.org_id = o.org_id
+            WHERE m.user_id = ?
+            ORDER BY o.created_at ASC
+            """,
+            (user_id,),
+            fetch="all",
+        )
+
+    def create_org(self, owner_user_id: str, name: str) -> dict[str, Any]:
+        org_id = f"org_{secrets.token_hex(6)}"
+        base_slug = _slugify(name)
+        slug = f"{base_slug}-{secrets.token_hex(2)}"
+        now = _now_iso()
+        self._exec(
+            "INSERT INTO orgs (org_id, slug, name, owner_user_id, created_at) VALUES (?, ?, ?, ?, ?)",
+            (org_id, slug, name.strip() or "Workspace", owner_user_id, now),
+        )
+        self._exec(
+            "INSERT INTO org_members (org_id, user_id, role, invited_by, joined_at) VALUES (?, ?, 'admin', ?, ?)",
+            (org_id, owner_user_id, owner_user_id, now),
+        )
+        return {"org_id": org_id, "slug": slug, "name": name.strip() or "Workspace", "owner_user_id": owner_user_id, "role": "admin", "created_at": now}
+
+    def get_membership(self, org_id: str, user_id: str) -> dict[str, Any] | None:
+        return self._exec(
+            "SELECT * FROM org_members WHERE org_id = ? AND user_id = ?",
+            (org_id, user_id),
+            fetch="one",
+        )
+
+    def list_org_members(self, org_id: str) -> list[dict[str, Any]]:
+        return self._exec(
+            """
+            SELECT u.user_id, u.email, u.name, m.role, m.joined_at, m.invited_by
+            FROM org_members m
+            JOIN users u ON u.user_id = m.user_id
+            WHERE m.org_id = ?
+            ORDER BY m.joined_at ASC
+            """,
+            (org_id,),
+            fetch="all",
+        )
+
+    def update_member_role(self, org_id: str, user_id: str, role: str) -> bool:
+        if role not in HUMAN_ROLES:
+            raise ValueError(f"Invalid role: {role}")
+        if role != "admin":
+            admins = self._exec("SELECT user_id FROM org_members WHERE org_id = ? AND role = 'admin'", (org_id,), fetch="all")
+            if len(admins) <= 1 and any(a["user_id"] == user_id for a in admins):
+                raise ValueError("Cannot demote the last admin of a workspace")
+        cnt = self._exec("UPDATE org_members SET role = ? WHERE org_id = ? AND user_id = ?", (role, org_id, user_id))
+        return bool(cnt)
+
+    def remove_member(self, org_id: str, user_id: str) -> bool:
+        admins = self._exec("SELECT user_id FROM org_members WHERE org_id = ? AND role = 'admin'", (org_id,), fetch="all")
+        if len(admins) <= 1 and any(a["user_id"] == user_id for a in admins):
+            raise ValueError("Cannot remove the last admin of a workspace")
+        cnt = self._exec("DELETE FROM org_members WHERE org_id = ? AND user_id = ?", (org_id, user_id))
+        return bool(cnt)
+
+    def create_invite(self, org_id: str, email: str, role: str, invited_by: str, ttl_hours: int = 72) -> tuple[str, dict[str, Any]]:
+        if role not in HUMAN_ROLES:
+            raise ValueError(f"Invalid role: {role}")
+        invite_id = f"inv_{secrets.token_hex(6)}"
+        raw_token = f"aki_{secrets.token_urlsafe(24)}"
+        expires_at = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat()
+        email_norm = email.strip().lower()
+        self._exec(
+            "INSERT INTO org_invites (invite_id, org_id, email, role, token_hash, invited_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (invite_id, org_id, email_norm, role, hash_token(raw_token), invited_by, expires_at),
+        )
+        return raw_token, {"invite_id": invite_id, "org_id": org_id, "email": email_norm, "role": role, "expires_at": expires_at}
+
+    def list_invites(self, org_id: str) -> list[dict[str, Any]]:
+        return self._exec(
+            "SELECT invite_id, org_id, email, role, invited_by, expires_at, accepted_at FROM org_invites WHERE org_id = ? ORDER BY expires_at DESC",
+            (org_id,),
+            fetch="all",
+        )
+
+    def accept_invite(self, raw_token: str, user_id: str, user_email: str) -> dict[str, Any] | None:
+        inv = self._exec("SELECT * FROM org_invites WHERE token_hash = ?", (hash_token(raw_token),), fetch="one")
+        if not inv or inv.get("accepted_at") is not None:
+            return None
+        if inv["expires_at"] < _now_iso():
+            return None
+        if inv["email"] and inv["email"] != user_email.strip().lower():
+            return None
+        now = _now_iso()
+        existing = self.get_membership(inv["org_id"], user_id)
+        if not existing:
+            self._exec(
+                "INSERT INTO org_members (org_id, user_id, role, invited_by, joined_at) VALUES (?, ?, ?, ?, ?)",
+                (inv["org_id"], user_id, inv["role"], inv["invited_by"], now),
+            )
+        self._exec("UPDATE org_invites SET accepted_at = ? WHERE invite_id = ?", (now, inv["invite_id"]))
+        return {"org_id": inv["org_id"], "role": inv["role"]}
 
     # ---- Projects ----
 
@@ -181,23 +412,49 @@ class ConsoleStore:
         product_name: str = "",
         profile: str = "standard",
         owner: str = "",
+        *,
+        org_id: str = DEFAULT_ORG_ID,
+        onboarding_mode: str = "manual",
+        github_repo_full_name: str = "",
     ) -> dict[str, Any]:
         now = _now_iso()
         prod = product_name or display_name
-        existing = self._exec("SELECT repo_id FROM projects WHERE repo_id = ?", (repo_id,), fetch="one")
+        existing = self._exec("SELECT repo_id, org_id FROM projects WHERE repo_id = ?", (repo_id,), fetch="one")
         if existing:
             self._exec(
-                "UPDATE projects SET display_name = ?, product_name = ?, profile = ?, owner = ? WHERE repo_id = ?",
-                (display_name, prod, profile, owner, repo_id),
+                """
+                UPDATE projects
+                SET display_name = ?, product_name = ?, profile = ?, owner = ?, onboarding_mode = ?, github_repo_full_name = ?
+                WHERE repo_id = ? AND org_id = ?
+                """,
+                (display_name, prod, profile, owner, onboarding_mode, github_repo_full_name, repo_id, org_id),
             )
         else:
             self._exec(
-                "INSERT INTO projects (repo_id, display_name, product_name, profile, owner, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (repo_id, display_name, prod, profile, owner, now),
+                """
+                INSERT INTO projects (repo_id, org_id, display_name, product_name, profile, owner, onboarding_mode, github_repo_full_name, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (repo_id, org_id, display_name, prod, profile, owner, onboarding_mode, github_repo_full_name, now),
             )
-        return {"repo_id": repo_id, "display_name": display_name, "product_name": prod, "profile": profile, "owner": owner}
+        return {
+            "repo_id": repo_id,
+            "org_id": org_id,
+            "display_name": display_name,
+            "product_name": prod,
+            "profile": profile,
+            "owner": owner,
+            "onboarding_mode": onboarding_mode,
+            "github_repo_full_name": github_repo_full_name,
+        }
 
-    def list_projects(self) -> list[dict[str, Any]]:
+    def delete_project(self, org_id: str, repo_id: str) -> bool:
+        cnt = self._exec("DELETE FROM projects WHERE org_id = ? AND repo_id = ?", (org_id, repo_id))
+        return bool(cnt)
+
+    def list_projects(self, org_id: str | None = None) -> list[dict[str, Any]]:
+        if org_id:
+            return self._exec("SELECT * FROM projects WHERE org_id = ? ORDER BY repo_id ASC", (org_id,), fetch="all")
         return self._exec("SELECT * FROM projects ORDER BY repo_id ASC", fetch="all")
 
     # ---- Scoped write-only ingest tokens ----
@@ -206,22 +463,29 @@ class ConsoleStore:
         self,
         repo_id: str,
         developer_id: str,
-        role: str = "developer",
+        role: str = "member",
         scope: str = "ingest",
+        *,
+        org_id: str = DEFAULT_ORG_ID,
     ) -> tuple[str, dict[str, Any]]:
         token_id = f"tok_{secrets.token_hex(6)}"
         raw_token = f"akc_{secrets.token_urlsafe(32)}"
         now = _now_iso()
-        self.upsert_project(repo_id, repo_id)
+        proj = self._exec("SELECT repo_id, org_id FROM projects WHERE repo_id = ?", (repo_id,), fetch="one")
+        if not proj:
+            self.upsert_project(repo_id, repo_id, org_id=org_id)
+        else:
+            org_id = proj["org_id"]
         self._exec(
             """
-            INSERT INTO ingest_tokens (token_id, token_hash, repo_id, developer_id, role, scope, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO ingest_tokens (token_id, token_hash, org_id, repo_id, developer_id, role, scope, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (token_id, hash_token(raw_token), repo_id, developer_id, role, scope, now),
+            (token_id, hash_token(raw_token), org_id, repo_id, developer_id, role, scope, now),
         )
         return raw_token, {
             "token_id": token_id,
+            "org_id": org_id,
             "repo_id": repo_id,
             "developer_id": developer_id,
             "role": role,
@@ -233,7 +497,7 @@ class ConsoleStore:
         if not raw_token:
             return None
         row = self._exec(
-            "SELECT token_id, repo_id, developer_id, role, scope, revoked_at FROM ingest_tokens WHERE token_hash = ?",
+            "SELECT token_id, org_id, repo_id, developer_id, role, scope, revoked_at FROM ingest_tokens WHERE token_hash = ?",
             (hash_token(raw_token),),
             fetch="one",
         )
@@ -242,6 +506,7 @@ class ConsoleStore:
         self._exec("UPDATE ingest_tokens SET last_used_at = ? WHERE token_id = ?", (_now_iso(), row["token_id"]))
         return TokenRecord(
             token_id=row["token_id"],
+            org_id=row.get("org_id") or DEFAULT_ORG_ID,
             repo_id=row["repo_id"],
             developer_id=row["developer_id"],
             role=row["role"],
@@ -249,27 +514,39 @@ class ConsoleStore:
             revoked_at=row["revoked_at"],
         )
 
-    def revoke_token(self, token_id: str) -> bool:
-        count = self._exec(
-            "UPDATE ingest_tokens SET revoked_at = ? WHERE token_id = ? AND revoked_at IS NULL",
-            (_now_iso(), token_id),
-        )
+    def revoke_token(self, token_id: str, *, org_id: str | None = None) -> bool:
+        if org_id:
+            count = self._exec(
+                "UPDATE ingest_tokens SET revoked_at = ? WHERE token_id = ? AND org_id = ? AND revoked_at IS NULL",
+                (_now_iso(), token_id, org_id),
+            )
+        else:
+            count = self._exec(
+                "UPDATE ingest_tokens SET revoked_at = ? WHERE token_id = ? AND revoked_at IS NULL",
+                (_now_iso(), token_id),
+            )
         return bool(count)
 
-    def rotate_token(self, token_id: str) -> tuple[str, dict[str, Any]] | None:
+    def rotate_token(self, token_id: str, *, org_id: str | None = None) -> tuple[str, dict[str, Any]] | None:
         row = self._exec(
-            "SELECT token_id, repo_id, developer_id, role, scope FROM ingest_tokens WHERE token_id = ?",
+            "SELECT token_id, org_id, repo_id, developer_id, role, scope FROM ingest_tokens WHERE token_id = ?",
             (token_id,),
             fetch="one",
         )
-        if not row:
+        if not row or (org_id and row.get("org_id") != org_id):
             return None
-        self.revoke_token(token_id)
-        return self.create_token(row["repo_id"], row["developer_id"], role=row["role"], scope=row["scope"])
+        self.revoke_token(token_id, org_id=row.get("org_id"))
+        return self.create_token(row["repo_id"], row["developer_id"], role=row["role"], scope=row["scope"], org_id=row.get("org_id") or DEFAULT_ORG_ID)
 
-    def list_tokens(self) -> list[dict[str, Any]]:
+    def list_tokens(self, org_id: str | None = None) -> list[dict[str, Any]]:
+        if org_id:
+            return self._exec(
+                "SELECT token_id, org_id, repo_id, developer_id, role, scope, created_at, revoked_at, last_used_at FROM ingest_tokens WHERE org_id = ? ORDER BY created_at DESC",
+                (org_id,),
+                fetch="all",
+            )
         return self._exec(
-            "SELECT token_id, repo_id, developer_id, role, scope, created_at, revoked_at, last_used_at FROM ingest_tokens ORDER BY created_at DESC",
+            "SELECT token_id, org_id, repo_id, developer_id, role, scope, created_at, revoked_at, last_used_at FROM ingest_tokens ORDER BY created_at DESC",
             fetch="all",
         )
 
@@ -294,20 +571,20 @@ class ConsoleStore:
             )
             tokens_est = int(clean.get("tokens_estimate") or 0)
             files_json = json.dumps(clean.get("files") if isinstance(clean.get("files"), list) else [])
-            # Server-side identity: always derive developer_id and repo_id from the token.
             sql = (
                 """
                 INSERT INTO events (
-                    event_id, schema_version, ts, repo_id, machine_id, developer_id,
+                    event_id, org_id, schema_version, ts, repo_id, machine_id, developer_id,
                     session_id, parent_session_id, runtime, model, agent, parent_agent,
                     task_id, event_type, tool, summary, files_json, result,
                     tokens_estimate, tokens_status, cost_usd, received_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (event_id) DO NOTHING
                 """
             )
             params = (
                 event_id,
+                token.org_id,
                 str(clean.get("schema_version") or "1.0"),
                 ts,
                 token.repo_id,
@@ -357,26 +634,28 @@ class ConsoleStore:
         title: str,
         detail: str,
         *,
+        org_id: str = DEFAULT_ORG_ID,
         fallback_used: bool = False,
     ) -> None:
         now = _now_iso()
         existing = self._exec("SELECT alert_key FROM alert_log WHERE alert_key = ?", (alert_key,), fetch="one")
         if existing:
             self._exec(
-                "UPDATE alert_log SET channel = ?, severity = ?, title = ?, detail = ?, sent_at = ?, fallback_used = ? WHERE alert_key = ?",
-                (channel, severity, title, detail, now, int(fallback_used), alert_key),
+                "UPDATE alert_log SET org_id = ?, channel = ?, severity = ?, title = ?, detail = ?, sent_at = ?, fallback_used = ? WHERE alert_key = ?",
+                (org_id, channel, severity, title, detail, now, int(fallback_used), alert_key),
             )
         else:
             self._exec(
-                "INSERT INTO alert_log (alert_key, channel, severity, title, detail, sent_at, fallback_used) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (alert_key, channel, severity, title, detail, now, int(fallback_used)),
+                "INSERT INTO alert_log (alert_key, org_id, channel, severity, title, detail, sent_at, fallback_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (alert_key, org_id, channel, severity, title, detail, now, int(fallback_used)),
             )
 
-    # ---- Server Snapshot (matches P2 UI API contract) ----
+    # ---- Server Snapshot (org-scoped, matches P2 UI API contract) ----
 
     def build_server_snapshot(
         self,
         *,
+        org_id: str | None = None,
         repo_filter: str = "",
         role_filter: str = "",
         stage_filter: str = "",
@@ -384,8 +663,11 @@ class ConsoleStore:
         rule_filter: str = "",
         search_filter: str = "",
     ) -> dict[str, Any]:
-        projects = self.list_projects()
-        rows = self._exec("SELECT * FROM events ORDER BY ts DESC LIMIT 5000", fetch="all")
+        projects = self.list_projects(org_id=org_id)
+        if org_id:
+            rows = self._exec("SELECT * FROM events WHERE org_id = ? ORDER BY ts DESC LIMIT 5000", (org_id,), fetch="all")
+        else:
+            rows = self._exec("SELECT * FROM events ORDER BY ts DESC LIMIT 5000", fetch="all")
 
         if repo_filter:
             rows = [r for r in rows if r["repo_id"] == repo_filter]
@@ -405,6 +687,7 @@ class ConsoleStore:
         events_out = [
             {
                 "event_id": r["event_id"],
+                "org_id": r.get("org_id") or DEFAULT_ORG_ID,
                 "ts": r["ts"],
                 "repo": r["repo_id"],
                 "repo_id": r["repo_id"],
@@ -456,20 +739,23 @@ class ConsoleStore:
         if len(blocks) >= 3:
             alerts.append(
                 {
-                    "id": f"blocks:{len(blocks)}",
+                    "id": f"blocks:{org_id or 'all'}:{len(blocks)}",
                     "severity": "warning",
                     "title": f"Repeated guardrail blocks ({len(blocks)})",
-                    "detail": f"{len(blocks)} guardrail_blocked events recorded across remote repos.",
+                    "detail": f"{len(blocks)} guardrail_blocked events recorded.",
                 }
             )
 
         repos_out = [
             {
                 "repo_id": p["repo_id"],
+                "org_id": p.get("org_id") or DEFAULT_ORG_ID,
                 "name": p["display_name"],
                 "product_name": p["product_name"],
                 "profile": p["profile"],
                 "owner": p["owner"],
+                "onboarding_mode": p.get("onboarding_mode") or "manual",
+                "github_repo_full_name": p.get("github_repo_full_name") or "",
             }
             for p in projects
         ]

@@ -804,18 +804,124 @@ async function loadSessionAndTokens() {
     state.me = me;
     const badge = document.getElementById("userBadge");
     const tokBtn = document.getElementById("tokensBtn");
+    const teamBtn = document.getElementById("teamBtn");
     const logoutBtn = document.getElementById("logoutBtn");
+    const orgSel = document.getElementById("orgSwitcher");
     if (me.user && badge) {
-      badge.textContent = `${me.user.name || me.user.email} · ${me.user.role}`;
+      badge.textContent = `${me.user.name || me.user.email} · ${me.org_role || me.user.role}`;
       badge.classList.remove("hidden");
     }
     if (me.authenticated && logoutBtn) {
       logoutBtn.classList.remove("hidden");
     }
-    if (me.server_mode && tokBtn) {
+    if (me.server_mode && teamBtn) {
+      teamBtn.classList.remove("hidden");
+    }
+    if (me.server_mode && tokBtn && me.org_role !== "readonly") {
       tokBtn.classList.remove("hidden");
     }
+    if (me.server_mode && orgSel && (me.orgs || []).length) {
+      orgSel.innerHTML = me.orgs
+        .map((o) => `<option value="${esc(o.org_id)}" ${me.active_org && o.org_id === me.active_org.org_id ? "selected" : ""}>${esc(o.name)} (${esc(o.role)})</option>`)
+        .join("");
+      orgSel.classList.remove("hidden");
+    }
   } catch (_) {}
+}
+
+async function openWorkspaceDrawer() {
+  const drawer = document.getElementById("drawer");
+  const title = document.getElementById("drawerTitle");
+  const meta = document.getElementById("drawerMeta");
+  const body = document.getElementById("drawerBody");
+  const org = state.me?.active_org;
+  const role = state.me?.org_role || "readonly";
+  title.textContent = org ? `Workspace: ${org.name}` : "Workspace & Team";
+  meta.textContent = `Your role: ${role}`;
+  drawer.classList.add("open");
+
+  const data = await fetchJson("/api/orgs/members");
+  const isAdmin = role === "admin";
+  const membersHtml = (data.members || []).map((m) => `
+    <tr>
+      <td>${esc(m.name)}</td>
+      <td class="muted">${esc(m.email)}</td>
+      <td>${isAdmin ? `<select data-mrole="${esc(m.user_id)}">${["admin","member","readonly"].map(r=>`<option value="${r}" ${m.role===r?"selected":""}>${r}</option>`).join("")}</select>` : `<span class="pill">${esc(m.role)}</span>`}</td>
+      <td>${isAdmin ? `<button class="btn" data-mrem="${esc(m.user_id)}">Remove</button>` : ""}</td>
+    </tr>`).join("");
+
+  body.innerHTML = `
+    ${isAdmin ? `
+    <div style="margin-bottom:14px">
+      <h4>Add Project (Manual)</h4>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <input id="newProjId" class="input" placeholder="repo id (e.g. my-app)" style="flex:1;min-width:140px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />
+        <input id="newProjName" class="input" placeholder="Display Name" style="flex:1;min-width:140px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />
+        <button id="addProjBtn" class="btn btn-primary">Add Project</button>
+      </div>
+      <div id="newProjOut" class="muted" style="margin-top:8px"></div>
+    </div>
+    <div style="margin-bottom:14px">
+      <h4>Invite Team Member</h4>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <input id="invEmail" class="input" placeholder="teammate@example.com" style="flex:1;min-width:160px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />
+        <select id="invRole" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)">
+          <option value="member">member</option><option value="readonly">readonly</option><option value="admin">admin</option>
+        </select>
+        <button id="invBtn" class="btn btn-primary">Invite</button>
+      </div>
+      <div id="invOut" class="muted" style="margin-top:8px"></div>
+    </div>` : ""}
+    <h4>Members</h4>
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead>
+      <tbody>${membersHtml || '<tr><td colspan="4" class="muted">No members yet.</td></tr>'}</tbody>
+    </table>
+    <div style="margin-top:14px">
+      <h4>Accept Invite Token</h4>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <input id="accTok" class="input" placeholder="aki_..." style="flex:1;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />
+        <button id="accBtn" class="btn">Join</button>
+      </div>
+    </div>`;
+
+  if (isAdmin) {
+    document.getElementById("addProjBtn").addEventListener("click", async () => {
+      const repo_id = document.getElementById("newProjId").value.trim();
+      const display_name = document.getElementById("newProjName").value.trim() || repo_id;
+      if (!repo_id) return;
+      const res = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo_id, display_name }) });
+      const out = await res.json();
+      if (res.ok && out.ingest_token) {
+        document.getElementById("newProjOut").innerHTML = `<pre style="white-space:pre-wrap;word-break:break-all">export AGENTKIT_CONSOLE_URL=${esc(window.location.origin)}\nexport AGENTKIT_INGEST_TOKEN=${esc(out.ingest_token)}</pre>`;
+        await refreshAll();
+      }
+    });
+    document.getElementById("invBtn").addEventListener("click", async () => {
+      const email = document.getElementById("invEmail").value.trim();
+      const r = document.getElementById("invRole").value;
+      if (!email) return;
+      const res = await fetch("/api/orgs/invites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, role: r }) });
+      const out = await res.json();
+      if (res.ok && out.invite_token) {
+        document.getElementById("invOut").innerHTML = `<pre style="white-space:pre-wrap;word-break:break-all">Invite token for ${esc(email)} (${esc(r)}): ${esc(out.invite_token)}</pre>`;
+      }
+    });
+    body.querySelectorAll("[data-mrole]").forEach((s) => s.addEventListener("change", async () => {
+      await fetch(`/api/orgs/members/${encodeURIComponent(s.dataset.mrole)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: s.value }) });
+      await openWorkspaceDrawer();
+    }));
+    body.querySelectorAll("[data-mrem]").forEach((b) => b.addEventListener("click", async () => {
+      await fetch(`/api/orgs/members/${encodeURIComponent(b.dataset.mrem)}`, { method: "DELETE" });
+      await openWorkspaceDrawer();
+    }));
+  }
+  document.getElementById("accBtn").addEventListener("click", async () => {
+    const token = document.getElementById("accTok").value.trim();
+    if (!token) return;
+    const res = await fetch("/api/orgs/invites/accept", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+    if (res.ok) window.location.reload();
+  });
 }
 
 async function openTokensDrawer() {
@@ -880,6 +986,11 @@ async function openTokensDrawer() {
   }));
 }
 
+document.getElementById("teamBtn").addEventListener("click", () => openWorkspaceDrawer().catch(console.error));
+document.getElementById("orgSwitcher").addEventListener("change", async (e) => {
+  await fetch("/api/orgs/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org_id: e.target.value }) });
+  window.location.reload();
+});
 document.getElementById("tokensBtn").addEventListener("click", () => openTokensDrawer().catch(console.error));
 document.getElementById("logoutBtn").addEventListener("click", async () => {
   await fetch("/auth/logout", { method: "POST" });
