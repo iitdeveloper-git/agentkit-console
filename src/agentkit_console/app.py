@@ -31,7 +31,7 @@ from agentkit_console.github_sync import (
     sync_github_repo,
     verify_github_signature,
 )
-from agentkit_console.ingest import MAX_PAYLOAD_BYTES, SlidingWindowRateLimiter, validate_ingest_payload
+from agentkit_console.ingest import MAX_PAYLOAD_BYTES, SlidingWindowRateLimiter, validate_ingest_payload, validate_mistakes
 from agentkit_console.reader import (
     RepoConfig,
     build_portfolio_snapshot,
@@ -774,9 +774,11 @@ def create_app(
         try:
             payload = json.loads(body.decode("utf-8"))
             events = validate_ingest_payload(payload)
+            mistakes = validate_mistakes(payload)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         result = active_store.ingest_events(token, events)
+        result["mistakes_accepted"] = active_store.ingest_mistakes(token, mistakes)
         return {"status": "ok", "repo_id": token.repo_id, "developer_id": token.developer_id, **result}
 
     @app.get("/api/overview")

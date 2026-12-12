@@ -195,6 +195,25 @@ SCHEMA_STATEMENTS = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS mistakes (
+        org_id TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        mistake_id TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        agent TEXT NOT NULL DEFAULT 'unknown',
+        model TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT 'unassigned',
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'medium',
+        caught_by TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        check_added TEXT NOT NULL DEFAULT '',
+        files_json TEXT NOT NULL DEFAULT '[]',
+        received_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, repo_id, mistake_id)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS feature_inbox (
         inbox_id TEXT PRIMARY KEY,
         org_id TEXT NOT NULL,
@@ -689,6 +708,40 @@ class ConsoleStore:
                 duplicates += 1
         return {"accepted": len(events), "inserted": inserted, "duplicates": duplicates}
 
+    def ingest_mistakes(self, token: TokenRecord, mistakes: list[dict[str, Any]]) -> int:
+        """Store mistakes under the token's org/repo (payload identity ignored). Returns rows in the
+        request that are now stored, counting ones that already were."""
+        now = _now_iso()
+        for m in mistakes:
+            self._exec(
+                """
+                INSERT INTO mistakes (org_id, repo_id, mistake_id, ts, agent, model, task_id, category, severity,
+                                      caught_by, description, check_added, files_json, received_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (org_id, repo_id, mistake_id) DO NOTHING
+                """,
+                (token.org_id, token.repo_id, m["mistake_id"], m["ts"], str(m.get("agent") or "unknown"),
+                 str(m.get("model") or ""), str(m.get("task") or "unassigned"), m["category"],
+                 str(m.get("severity") or "medium"), str(m.get("caught_by") or ""),
+                 str(m.get("description") or ""), str(m.get("check_added") or ""),
+                 json.dumps(m.get("files") or []), now),
+            )
+        return len(mistakes)
+
+    def list_mistakes(self, *, org_id: str | None, repo_id: str = "") -> list[dict[str, Any]]:
+        """Mistakes for one org (None means every org, matching the events query), optionally one repo."""
+        clauses: list[str] = []
+        params: tuple[Any, ...] = ()
+        if org_id is not None:
+            clauses.append("org_id = ?")
+            params += (org_id,)
+        if repo_id:
+            clauses.append("repo_id = ?")
+            params += (repo_id,)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._exec(f"SELECT * FROM mistakes{where} ORDER BY ts DESC", params, fetch="all") or []
+        return [dict(r) for r in rows]
+
     # ---- GitHub App Installations & Synced Tasks (Phase 2) ----
 
     def upsert_github_installation(self, installation_id: str, org_id: str, account_login: str = "") -> dict[str, Any]:
@@ -941,7 +994,21 @@ class ConsoleStore:
             else:
                 row_t["backlog"] += 1
 
-        all_roles = sorted(set(role_counts.keys()) | set(tasks_per_role.keys()))
+        mistake_rows = self.list_mistakes(org_id=org_id, repo_id=repo_filter)
+        if role_filter:
+            mistake_rows = [m for m in mistake_rows if m["agent"] == role_filter]
+        mistakes_out = [
+            {
+                "mistake_id": m["mistake_id"], "ts": m["ts"], "repo_id": m["repo_id"], "repo": m["repo_id"],
+                "agent": m["agent"], "model": m["model"] or "unspecified", "runtime": "",
+                "task_id": m["task_id"], "category": m["category"], "severity": m["severity"],
+                "files": json.loads(m["files_json"] or "[]"), "caught_by": m["caught_by"],
+                "description": m["description"], "check_added": m["check_added"],
+            }
+            for m in mistake_rows
+        ]
+        mistakes_per_agent = Counter(m["agent"] for m in mistakes_out)
+        all_roles = sorted(set(role_counts.keys()) | set(tasks_per_role.keys()) | set(mistakes_per_agent.keys()))
         scorecard_list = []
         for ag in all_roles:
             t_done = tasks_per_role.get(ag, {}).get("done", 0)
@@ -954,7 +1021,7 @@ class ConsoleStore:
                     "status": "waiting" if tasks_per_role.get(ag, {}).get("waiting", 0) > 0 else "idle",
                     "status_duration_label": "idle",
                     "events": role_counts.get(ag, 0),
-                    "mistakes": 0,
+                    "mistakes": mistakes_per_agent.get(ag, 0),
                     "tasks_done": t_done,
                     "pending_count": t_pend,
                     "completed_week": t_done,
@@ -1010,7 +1077,7 @@ class ConsoleStore:
                 "first_pass_pct": None,
                 "guardrail_blocks": len(blocks),
                 "enforcement_overrides": len(overrides),
-                "mistakes": 0,
+                "mistakes": len(mistakes_out),
                 "has_token_data": has_tok,
                 "tokens_recorded": recorded_tokens if has_tok else None,
                 "cost_usd": total_cost,
@@ -1025,7 +1092,11 @@ class ConsoleStore:
             "charts": {
                 "timeline": [],
                 "attribution_trend": [],
-                "mistake_categories": [],
+                "mistake_categories": [
+                    {"category": cat, "count": cnt,
+                     "high_critical": sum(1 for m in mistakes_out if m["category"] == cat and m["severity"] in ("high", "critical"))}
+                    for cat, cnt in Counter(m["category"] for m in mistakes_out).most_common()
+                ],
                 "blocks_vs_overrides": [],
                 "tasks_per_agent": [{"agent": ag, **c} for ag, c in tasks_per_role.items()],
                 "cost_per_task": [],
@@ -1042,7 +1113,7 @@ class ConsoleStore:
             "system_meta": {"legacy_unattributed": 0, "post_fix_unattributed": sys_counts.get("unknown", 0), "stale_sessions": 0},
             "guardrail_blocks": blocks,
             "enforcement_overrides": overrides,
-            "mistakes": [],
+            "mistakes": mistakes_out,
             "approval_audit": self.list_approval_audit(org_id=org_id),
         }
 
