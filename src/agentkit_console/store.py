@@ -849,24 +849,23 @@ class ConsoleStore:
         recorded_tokens = sum(e["tokens_estimate"] for e in events_out if e["tokens_status"] == "recorded")
 
         role_counts: Counter[str] = Counter()
+        role_models: dict[str, dict[str, dict[str, Any]]] = {}
+        sys_counts: Counter[str] = Counter()
         dev_counts: Counter[str] = Counter()
+        attributed_roles = 0
         for e in events_out:
-            if e["agent"] not in SYSTEM_AGENTS:
-                role_counts[e["agent"]] += 1
+            ag = e["agent"]
+            if ag in SYSTEM_AGENTS or ag in {"", "unknown"}:
+                sys_counts[ag or "unknown"] += 1
+            else:
+                role_counts[ag] += 1
+                attributed_roles += 1
+                mdl = e["model"] or "unrecorded"
+                m_entry = role_models.setdefault(ag, {}).setdefault(mdl, {"model": mdl, "events": 0, "mistakes": 0, "tokens_recorded": None})
+                m_entry["events"] += 1
+                if e["tokens_status"] == "recorded":
+                    m_entry["tokens_recorded"] = (m_entry["tokens_recorded"] or 0) + e["tokens_estimate"]
             dev_counts[e["developer_id"]] += 1
-
-        scorecard = {
-            role: {
-                "role": role,
-                "events": cnt,
-                "mistakes": 0,
-                "tasks_done": 0,
-                "pending_tasks": 0,
-                "first_pass_rate": None,
-                "status": "idle",
-            }
-            for role, cnt in role_counts.items()
-        }
 
         alerts: list[dict[str, Any]] = []
         if len(blocks) >= 3:
@@ -928,6 +927,50 @@ class ConsoleStore:
                     }
                 )
 
+        q_counts = Counter(t["status"] for t in tasks_out)
+        tasks_per_role: dict[str, dict[str, int]] = {}
+        for t in tasks_out:
+            ag = t["owner_agent"] or "unclaimed"
+            row_t = tasks_per_role.setdefault(ag, {"done": 0, "active": 0, "waiting": 0, "backlog": 0})
+            if t["status"] == "done":
+                row_t["done"] += 1
+            elif t["status"] in ("in-progress", "review"):
+                row_t["active"] += 1
+            elif t["status"] in ("waiting-owner", "waiting-review"):
+                row_t["waiting"] += 1
+            else:
+                row_t["backlog"] += 1
+
+        all_roles = sorted(set(role_counts.keys()) | set(tasks_per_role.keys()))
+        scorecard_list = []
+        for ag in all_roles:
+            t_done = tasks_per_role.get(ag, {}).get("done", 0)
+            t_pend = sum(tasks_per_role.get(ag, {}).get(k, 0) for k in ("active", "waiting", "backlog"))
+            last_ev = next((e["ts"] for e in events_out if e["agent"] == ag), "")
+            scorecard_list.append(
+                {
+                    "agent": ag,
+                    "role": ag,
+                    "status": "waiting" if tasks_per_role.get(ag, {}).get("waiting", 0) > 0 else "idle",
+                    "status_duration_label": "idle",
+                    "events": role_counts.get(ag, 0),
+                    "mistakes": 0,
+                    "tasks_done": t_done,
+                    "pending_count": t_pend,
+                    "completed_week": t_done,
+                    "health_pct": None,
+                    "first_pass_pct": None,
+                    "current_task": "—",
+                    "current_stage": "idle",
+                    "last_activity_label": last_ev[:16].replace("T", " ") if last_ev else "—",
+                    "models": list(role_models.get(ag, {}).values()),
+                }
+            )
+
+        system_scorecard_list = [{"agent": k, "events": v} for k, v in sorted(sys_counts.items())]
+        attr_pct = round((attributed_roles * 100.0) / len(events_out), 1) if events_out else None
+        attr_obj = {"actions": len(events_out), "role_pct": attr_pct, "action_task_pct": attr_pct}
+
         repos_out = [
             {
                 "repo_id": p["repo_id"],
@@ -935,39 +978,68 @@ class ConsoleStore:
                 "name": p["display_name"],
                 "product_name": p["product_name"],
                 "profile": p["profile"],
+                "setup_level": str(p.get("profile") or "standard").capitalize(),
+                "sellable_status": "not set up",
+                "sellable_done": 0,
+                "sellable_total": 0,
+                "role_attributed_pct": attr_pct,
+                "open_tasks_count": sum(1 for t in tasks_out if t["repo_id"] == p["repo_id"] and t["status"] != "done"),
                 "owner": p["owner"],
                 "onboarding_mode": p.get("onboarding_mode") or "manual",
                 "github_repo_full_name": p.get("github_repo_full_name") or "",
+                "path": p.get("github_repo_full_name") or "remote",
+                "has_state_db": True,
             }
             for p in projects
         ]
+
+        has_tok = any(e["tokens_status"] == "recorded" for e in events_out)
+        owner_summary = {"events": len(overrides), "latest_task": overrides[0]["task_id"] if overrides else "—"}
 
         return {
             "mode": "read-only-server-postgres" if self.is_postgres else "read-only-server-sqlite",
             "overview": {
                 "repos_count": len(repos_out),
                 "total_events": len(events_out),
+                "action_events": sum(1 for e in events_out if not is_hook_telemetry(e["event_type"])),
+                "hook_events": sum(1 for e in events_out if is_hook_telemetry(e["event_type"])),
+                "open_tasks": sum(q_counts[k] for k in ("backlog", "in-progress", "review", "waiting-review", "waiting-owner")),
+                "waiting_owner_tasks": q_counts["waiting-owner"],
+                "waiting_review_tasks": q_counts["waiting-review"],
+                "done_tasks": q_counts["done"],
+                "first_pass_pct": None,
                 "guardrail_blocks": len(blocks),
                 "enforcement_overrides": len(overrides),
-                "total_cost_usd": total_cost,
-                "recorded_tokens": recorded_tokens,
+                "mistakes": 0,
+                "has_token_data": has_tok,
+                "tokens_recorded": recorded_tokens if has_tok else None,
+                "cost_usd": total_cost,
+                "role_attributed_pct": attr_pct,
+                "action_task_attributed_pct": attr_pct,
+                "attribution": {"all": attr_obj, "pre_fix": {"role_pct": None}, "post_fix": attr_obj},
                 "developers_count": len(dev_counts),
-                "non_hook_events": sum(1 for e in events_out if not is_hook_telemetry(e["event_type"])),
             },
             "repos": repos_out,
             "attention": alerts,
             "alerts": alerts,
             "charts": {
+                "timeline": [],
+                "attribution_trend": [],
+                "mistake_categories": [],
+                "blocks_vs_overrides": [],
+                "tasks_per_agent": [{"agent": ag, **c} for ag, c in tasks_per_role.items()],
+                "cost_per_task": [],
+                "pipeline_stages": {k: q_counts[k] for k in ("backlog", "in-progress", "review", "waiting-review", "waiting-owner", "done")},
                 "events_by_role": dict(role_counts),
                 "events_by_developer": dict(dev_counts),
             },
-            "agent_status_counts": {"working": 0, "waiting": 0, "blocked": 0, "idle": len(scorecard), "stale": 0},
-            "owner_activity": {"overrides": overrides[:50], "total_overrides": len(overrides)},
+            "agent_status_counts": {"working": 0, "waiting": sum(1 for s in scorecard_list if s["status"] == "waiting"), "blocked": 0, "idle": sum(1 for s in scorecard_list if s["status"] == "idle"), "stale": 0},
+            "owner_activity": owner_summary,
             "tasks": tasks_out,
             "events": events_out,
-            "scorecard": scorecard,
-            "system_scorecard": {},
-            "system_meta": {},
+            "scorecard": scorecard_list,
+            "system_scorecard": system_scorecard_list,
+            "system_meta": {"legacy_unattributed": 0, "post_fix_unattributed": sys_counts.get("unknown", 0), "stale_sessions": 0},
             "guardrail_blocks": blocks,
             "enforcement_overrides": overrides,
             "mistakes": [],

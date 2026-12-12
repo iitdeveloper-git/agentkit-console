@@ -56,12 +56,19 @@ def test_ingest_idempotent_server_identity_and_write_only_scope(tmp_path) -> Non
     assert client.get("/api/overview", headers={"Authorization": f"Bearer {raw_tok}"}).status_code == 403
     assert client.get("/api/events", headers={"Authorization": f"Bearer {raw_tok}"}).status_code == 403
 
-    # Unauthenticated read works when IAM is disabled, and shows server-derived identity
+    # Unauthenticated read works when IAM is disabled, and shows server-derived identity + UI contract
     ev_resp = client.get("/api/events").json()
     assert ev_resp["events"][0]["developer_id"] == "ravi"
     assert ev_resp["events"][0]["repo_id"] == "sendrin"
     assert ev_resp["events"][0]["tokens_status"] == "recorded"
     assert ev_resp["events"][0]["cost_usd"] == 0.035
+
+    sc_resp = client.get("/api/scorecard").json()
+    assert isinstance(sc_resp["scorecard"], list)
+    assert isinstance(sc_resp["system_scorecard"], list)
+    ov_resp = client.get("/api/overview").json()
+    assert "open_tasks" in ov_resp["overview"]
+    assert "attribution" in ov_resp["overview"]
     store.close()
 
 
