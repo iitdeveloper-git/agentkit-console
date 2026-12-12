@@ -317,3 +317,9 @@ body:not(.show-tech) .tech-only { display: none !important; }
   }
   .mobile-cards-table td { display: block; border: 0; padding: 3px 0; }
 }
+
+/* Phase 4: Topbar & Attention Action Polish */
+.topbar { flex-wrap: wrap; gap: 10px; }
+.topbar-right { flex-wrap: wrap; gap: 8px; }
+.attn-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+#userBadge { font-weight: 600; color: var(--text-primary); border-color: rgba(59, 130, 246, 0.3); }

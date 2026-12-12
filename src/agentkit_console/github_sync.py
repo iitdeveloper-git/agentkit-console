@@ -214,3 +214,52 @@ def sync_github_repo(
     finally:
         if owns_client:
             c.close()
+
+
+def submit_pr_decision(
+    *,
+    github_token: str,
+    full_name: str,
+    pr_number: int,
+    action: str,
+    commit_sha: str = "",
+    reason: str = "",
+    merge: bool = False,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Post a real GitHub PR review (and optional merge) via the GitHub App installation token."""
+    if action not in {"approve", "request_changes"}:
+        raise ValueError("action must be 'approve' or 'request_changes'")
+    event = "APPROVE" if action == "approve" else "REQUEST_CHANGES"
+    headers = {"Authorization": f"Bearer {github_token}", "Accept": "application/vnd.github+json"}
+    owns_client = client is None
+    c = client or httpx.Client(timeout=12.0)
+    try:
+        review_body: dict[str, Any] = {
+            "event": event,
+            "body": reason or ("Approved via AgentKit Console" if action == "approve" else "Changes requested via AgentKit Console"),
+        }
+        if commit_sha:
+            review_body["commit_id"] = commit_sha
+        r_rev = c.post(
+            f"https://api.github.com/repos/{full_name}/pulls/{pr_number}/reviews",
+            headers=headers,
+            json=review_body,
+        )
+        r_rev.raise_for_status()
+        status = f"reviewed:{event.lower()}"
+        if action == "approve" and merge:
+            merge_body: dict[str, Any] = {"merge_method": "squash"}
+            if commit_sha:
+                merge_body["sha"] = commit_sha
+            r_mrg = c.put(
+                f"https://api.github.com/repos/{full_name}/pulls/{pr_number}/merge",
+                headers=headers,
+                json=merge_body,
+            )
+            r_mrg.raise_for_status()
+            status = "merged"
+        return {"github_status": status}
+    finally:
+        if owns_client:
+            c.close()

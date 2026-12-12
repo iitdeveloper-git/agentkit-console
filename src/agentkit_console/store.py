@@ -177,6 +177,23 @@ SCHEMA_STATEMENTS = (
         PRIMARY KEY (org_id, repo_id, task_id)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS approval_audit (
+        audit_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        pr_number INTEGER,
+        commit_sha TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL,
+        risk_level TEXT NOT NULL DEFAULT 'Medium',
+        actor_email TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        github_status TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -866,12 +883,17 @@ class ConsoleStore:
                 alerts.append(
                     {
                         "id": f"task:{t['repo_id']}:{t['task_id']}",
+                        "kind": t["status"],
                         "severity": "warning" if t["status"] == "waiting-owner" else "info",
                         "title": f"{t['task_id']} ({t['repo_id']})",
                         "detail": f"{'Needs your decision' if t['status'] == 'waiting-owner' else 'Waiting review'} · {t['title']}",
                         "pr_url": t["pr_url"],
+                        "pr_number": t.get("pr_number"),
+                        "commit_sha": t.get("head_sha") or "",
+                        "risk": t["risk"],
                         "task_id": t["task_id"],
                         "repo": t["repo_id"],
+                        "repo_id": t["repo_id"],
                     }
                 )
 
@@ -918,4 +940,63 @@ class ConsoleStore:
             "guardrail_blocks": blocks,
             "enforcement_overrides": overrides,
             "mistakes": [],
+            "approval_audit": self.list_approval_audit(org_id=org_id),
         }
+
+    # ---- Phase 4 Audited UI Approvals ----
+
+    def record_approval_audit(
+        self,
+        *,
+        org_id: str,
+        repo_id: str,
+        task_id: str,
+        pr_number: int | None,
+        commit_sha: str,
+        action: str,
+        risk_level: str,
+        actor_email: str,
+        actor_role: str,
+        reason: str = "",
+        github_status: str = "",
+    ) -> dict[str, Any]:
+        audit_id = f"aud_{secrets.token_hex(6)}"
+        now = _now_iso()
+        self._exec(
+            """
+            INSERT INTO approval_audit (
+                audit_id, org_id, repo_id, task_id, pr_number, commit_sha,
+                action, risk_level, actor_email, actor_role, reason, github_status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (audit_id, org_id, repo_id, task_id, pr_number, commit_sha, action, risk_level, actor_email, actor_role, reason, github_status, now),
+        )
+        new_status = "done" if action == "approve" else "in-progress"
+        self._exec(
+            "UPDATE synced_tasks SET status = ?, updated_at = ? WHERE org_id = ? AND repo_id = ? AND task_id = ?",
+            (new_status, now, org_id, repo_id, task_id),
+        )
+        return {
+            "audit_id": audit_id,
+            "org_id": org_id,
+            "repo_id": repo_id,
+            "task_id": task_id,
+            "pr_number": pr_number,
+            "commit_sha": commit_sha,
+            "action": action,
+            "risk_level": risk_level,
+            "actor_email": actor_email,
+            "actor_role": actor_role,
+            "reason": reason,
+            "github_status": github_status,
+            "created_at": now,
+        }
+
+    def list_approval_audit(self, org_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if org_id:
+            return self._exec(
+                "SELECT * FROM approval_audit WHERE org_id = ? ORDER BY created_at DESC LIMIT ?",
+                (org_id, limit),
+                fetch="all",
+            )
+        return self._exec("SELECT * FROM approval_audit ORDER BY created_at DESC LIMIT ?", (limit,), fetch="all")

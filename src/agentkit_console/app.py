@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from agentkit_console.alerts import dispatch_alerts
+from agentkit_console.alerts import dispatch_alerts, send_via_sendrin
 from agentkit_console.auth import (
     COOKIE_NAME,
     IAMConfig,
@@ -27,6 +27,7 @@ from agentkit_console.github_sync import (
     GitHubAppConfig,
     get_installation_token,
     list_installation_repos,
+    submit_pr_decision,
     sync_github_repo,
     verify_github_signature,
 )
@@ -481,6 +482,76 @@ def create_app(
                 res = sync_github_repo(active_store, org_id=inst["org_id"], full_name=repo_full, github_token=tok)
                 return {"status": "ok", "event": event_name, **res}
         return {"status": "ignored", "event": event_name}
+
+    @app.get("/api/approvals/audit")
+    def approvals_audit(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Approvals audit is only enabled in server mode")
+        _, _, oid = _current_actor(request)
+        return {"audit": active_store.list_approval_audit(org_id=oid)}
+
+    @app.post("/api/approvals")
+    async def submit_approval(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="UI approvals are only enabled in server mode")
+        role, oid = _require_admin(request)
+        dev_id, _, _ = _current_actor(request)
+        body = await request.json()
+        repo_id = str((body or {}).get("repo_id") or "").strip()
+        task_id = str((body or {}).get("task_id") or "").strip()
+        action = str((body or {}).get("action") or "").strip()
+        reason = str((body or {}).get("reason") or "").strip()
+        merge = bool((body or {}).get("merge", False))
+        if not repo_id or not task_id or action not in {"approve", "request_changes"}:
+            raise HTTPException(status_code=400, detail="repo_id, task_id, and action (approve|request_changes) required")
+
+        proj = next((p for p in active_store.list_projects(org_id=oid) if p["repo_id"] == repo_id), None)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Project not found in active workspace")
+
+        task_row = next((t for t in active_store.list_synced_tasks(org_id=oid) if t["repo_id"] == repo_id and t["task_id"] == task_id), None)
+        pr_number = (body or {}).get("pr_number") or (task_row.get("pr_number") if task_row else None)
+        commit_sha = str((body or {}).get("commit_sha") or (task_row.get("head_sha") if task_row else "") or "")
+        risk_level = str((task_row.get("risk") if task_row else "") or (body or {}).get("risk") or "Medium")
+
+        gh_status = "recorded_local"
+        full_name = proj.get("github_repo_full_name") or ""
+        if full_name and pr_number and gh_cfg.enabled:
+            installs = active_store.list_github_installations(oid)
+            if not installs:
+                raise HTTPException(status_code=400, detail="No GitHub App installation linked to this workspace")
+            tok = get_installation_token(gh_cfg, installs[0]["installation_id"])
+            res = submit_pr_decision(
+                github_token=tok,
+                full_name=full_name,
+                pr_number=int(pr_number),
+                action=action,
+                commit_sha=commit_sha,
+                reason=reason,
+                merge=merge,
+            )
+            gh_status = res["github_status"]
+
+        audit = active_store.record_approval_audit(
+            org_id=oid,
+            repo_id=repo_id,
+            task_id=task_id,
+            pr_number=int(pr_number) if pr_number else None,
+            commit_sha=commit_sha,
+            action=action,
+            risk_level=risk_level,
+            actor_email=dev_id,
+            actor_role=role,
+            reason=reason,
+            github_status=gh_status,
+        )
+        send_via_sendrin(
+            f"{task_id} ({repo_id}): {action}",
+            f"Actor: {dev_id} ({role}) | GitHub: {gh_status}" + (f" | {reason}" if reason else ""),
+            "info",
+            idempotency_key=f"approval-{audit['audit_id']}",
+        )
+        return {"status": "ok", "audit": audit}
 
     @app.get("/api/tokens")
     def list_tokens(request: Request) -> dict[str, Any]:

@@ -237,9 +237,22 @@ function renderKpis(ov, charts) {
   el.querySelectorAll("[data-kpi]").forEach((b) => b.addEventListener("click", () => switchView(tiles[Number(b.dataset.kpi)].view)));
 }
 
+function approvalButtons(it) {
+  if (!state.me?.server_mode || state.me?.org_role !== "admin" || it.kind !== "waiting-owner") return "";
+  const rid = esc(it.repo_id || it.repo || "");
+  const tid = esc(it.task_id || "");
+  const prn = esc(String(it.pr_number || ""));
+  const sha = esc(it.commit_sha || "");
+  return `<div class="attn-actions">
+    <button class="btn btn-xs btn-primary" data-app-act="approve" data-rid="${rid}" data-tid="${tid}" data-pr="${prn}" data-sha="${sha}">Approve</button>
+    <button class="btn btn-xs" data-app-act="request_changes" data-rid="${rid}" data-tid="${tid}" data-pr="${prn}" data-sha="${sha}">Changes</button>
+  </div>`;
+}
+
 function renderOverview(ov) {
   const items = ov.attention || [];
   const attnEl = document.getElementById("attentionList");
+  const noRepos = state.me?.server_mode && !(ov.repos || []).length;
   attnEl.innerHTML = items.length
     ? items.map((it, i) => `
       <div class="attn-card sev-${esc(it.severity)}" data-attn="${i}">
@@ -248,9 +261,46 @@ function renderOverview(ov) {
           <div class="attn-detail clamp-2" title="${esc(it.detail)}">${esc(it.detail)}</div>
           ${it.kind === "waiting-owner" || it.kind === "waiting-review" ? dataAge(it) : ""}
         </div>
-        ${prButton(it, `Review <i data-lucide="external-link"></i>`)}
+        <div class="attn-actions">
+          ${prButton(it, `Review <i data-lucide="external-link"></i>`)}
+          ${approvalButtons(it)}
+        </div>
       </div>`).join("")
-    : emptyFilterHtml("No active blockers or decisions");
+    : noRepos
+      ? `<div class="empty-state"><strong>Welcome to AgentKit Console</strong><br><span class="muted">No projects connected in this workspace yet.</span><div style="margin-top:10px"><button class="btn btn-primary btn-xs" id="emptyOnboardBtn">Connect GitHub or Add Project</button></div></div>`
+      : emptyFilterHtml("No active blockers or decisions");
+
+  document.getElementById("emptyOnboardBtn")?.addEventListener("click", () => openWorkspaceDrawer().catch(console.error));
+
+  attnEl.querySelectorAll("[data-app-act]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const action = btn.dataset.appAct;
+      const reason = action === "request_changes" ? (window.prompt("Reason for requesting changes:") || "") : "";
+      if (action === "request_changes" && !reason.trim()) return;
+      btn.disabled = true;
+      const res = await fetch("/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repo_id: btn.dataset.rid,
+          task_id: btn.dataset.tid,
+          pr_number: btn.dataset.pr ? Number(btn.dataset.pr) : null,
+          commit_sha: btn.dataset.sha || "",
+          action,
+          reason,
+          merge: action === "approve",
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        window.alert(err.detail || "Approval failed");
+        btn.disabled = false;
+        return;
+      }
+      await refreshAll();
+    });
+  });
 
   attnEl.querySelectorAll("[data-attn]").forEach((card) => {
     card.addEventListener("click", () => {
