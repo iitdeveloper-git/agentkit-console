@@ -33,7 +33,7 @@ agentkit-console = "agentkit_console.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agentkit_console = ["static/*", "static/vendor/*"]
+agentkit_console = ["static/*", "static/vendor/*", "static/dist/*", "static/dist/assets/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

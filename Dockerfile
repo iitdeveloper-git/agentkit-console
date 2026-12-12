@@ -1,8 +1,16 @@
+FROM node:22-slim AS ui
+WORKDIR /ui
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend ./
+RUN npm run build
+
 FROM python:3.13-slim
 
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY --from=ui /src/agentkit_console/static/dist ./src/agentkit_console/static/dist
 
 RUN pip install --no-cache-dir ".[server]" \
     && useradd --create-home --shell /bin/bash appuser

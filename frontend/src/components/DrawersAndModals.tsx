@@ -1,0 +1,507 @@
+import React, { useEffect, useState } from "react";
+import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { apiGet, apiPost } from "../api";
+import {
+  EventItem,
+  GitHubStatus,
+  ProjectInfo,
+  ScorecardAgent,
+  TaskItem,
+  TokenItem,
+} from "../types";
+import { formatRoleName, ModelBadge, RoleAvatar } from "./Avatars";
+
+export const AgentDrawer: React.FC<{
+  agent: ScorecardAgent | null;
+  onClose: () => void;
+}> = ({ agent, onClose }) => {
+  const [events, setEvents] = useState<EventItem[]>([]);
+
+  useEffect(() => {
+    if (!agent) return;
+    apiGet<{ events: EventItem[] }>(`/api/events?agent=${encodeURIComponent(agent.agent)}&limit=15`)
+      .then((d) => setEvents(d.events || []))
+      .catch(() => setEvents([]));
+  }, [agent]);
+
+  if (!agent) return null;
+
+  return (
+    <div className="drawer-backdrop" onClick={onClose}>
+      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <RoleAvatar role={agent.agent} status={agent.status} />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 16 }}>
+                {agent.label || formatRoleName(agent.agent)}
+              </div>
+              <div className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                {agent.events} events · {agent.mistakes} mistakes
+              </div>
+            </div>
+          </div>
+          <button type="button" className="btn" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        {agent.coaching_note && (
+          <div
+            style={{
+              background: "var(--am-bg)",
+              border: "1px solid var(--am-brd)",
+              borderRadius: 10,
+              padding: 12,
+            }}
+          >
+            <div className="mono" style={{ fontSize: 10, fontWeight: 600, color: "var(--secondary)" }}>
+              CTO COACHING NOTE
+            </div>
+            <div style={{ fontSize: 12, marginTop: 4 }}>{agent.coaching_note}</div>
+          </div>
+        )}
+
+        <div>
+          <span className="field-label mono">MODELS USED</span>
+          <div className="list-stack">
+            {(agent.models || []).map((m) => (
+              <div key={m.model} className="list-row">
+                <ModelBadge model={m.model} />
+                <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {m.events} ev · {m.mistakes} err
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <span className="field-label mono">RECENT EVENTS</span>
+          <div className="list-stack">
+            {events.length === 0 ? (
+              <div className="list-row" style={{ color: "var(--text-dim)" }}>
+                No recent events recorded for this role.
+              </div>
+            ) : (
+              events.map((ev) => (
+                <div key={ev.event_id} className="list-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                  <div style={{ display: "flex", gap: 6, width: "100%", justifyContent: "space-between" }}>
+                    <span className="pill mono">{ev.event_type}</span>
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                      {ev.ts?.slice(11, 19) || ""}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, marginTop: 4 }}>
+                    {ev.summary || ev.task_id || "—"}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const TaskDrawer: React.FC<{
+  task: TaskItem | null;
+  onClose: () => void;
+}> = ({ task, onClose }) => {
+  if (!task) return null;
+
+  return (
+    <div className="drawer-backdrop" onClick={onClose}>
+      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span className="pill pill-amber mono">
+            {task.task_id}
+            {task.pr_number ? ` · PR #${task.pr_number}` : ""}
+          </span>
+          <button type="button" className="btn" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <h3 style={{ margin: 0, fontSize: 17 }}>{task.title || task.task_id}</h3>
+        {task.summary && (
+          <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>{task.summary}</p>
+        )}
+
+        <div className="list-stack">
+          <div className="list-row">
+            <span style={{ color: "var(--text-dim)" }}>Project</span>
+            <span className="mono">{task.product_name || task.repo}</span>
+          </div>
+          <div className="list-row">
+            <span style={{ color: "var(--text-dim)" }}>Owner Role</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <RoleAvatar role={task.owner_agent || "builder"} size="sm" />
+              {formatRoleName(task.owner_agent || "builder")}
+            </span>
+          </div>
+          <div className="list-row">
+            <span style={{ color: "var(--text-dim)" }}>Risk</span>
+            <span className={`pill mono ${task.risk === "High" || task.risk === "Critical" ? "pill-amber" : ""}`}>
+              {task.risk || "Medium"}
+            </span>
+          </div>
+          {task.ci_status && (
+            <div className="list-row">
+              <span style={{ color: "var(--text-dim)" }}>CI Checks</span>
+              <span className="pill pill-green mono">{task.ci_status}</span>
+            </div>
+          )}
+          {task.head_sha && (
+            <div className="list-row">
+              <span style={{ color: "var(--text-dim)" }}>Head SHA</span>
+              <span className="mono">{task.head_sha.slice(0, 7)}</span>
+            </div>
+          )}
+        </div>
+
+        {task.pr_url && (
+          <a
+            href={task.pr_url}
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-primary"
+            style={{ justifyContent: "center", textDecoration: "none" }}
+          >
+            Review &amp; Approve on GitHub <ExternalLink size={14} />
+          </a>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const CeoRequestModal: React.FC<{
+  open: boolean;
+  projects: ProjectInfo[];
+  onClose: () => void;
+  onCreated: () => void;
+}> = ({ open, projects, onClose, onCreated }) => {
+  const [repoId, setRepoId] = useState(projects[0]?.repo_id || "sendrin");
+  const [title, setTitle] = useState("");
+  const [priority, setPriority] = useState("high");
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    if (projects.length > 0 && !projects.some((p) => p.repo_id === repoId)) {
+      setRepoId(projects[0].repo_id);
+    }
+  }, [projects, repoId]);
+
+  if (!open) return null;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSaving(true);
+    setErr("");
+    try {
+      await apiPost("/api/inbox", {
+        repo_id: repoId,
+        title: title.trim(),
+        description: description.trim(),
+        priority,
+      });
+      setTitle("");
+      setDescription("");
+      onCreated();
+      onClose();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Failed to create request");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h3 style={{ margin: 0, fontSize: 18 }}>Post New CEO Requirement</h3>
+          <button type="button" className="btn" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div>
+          <label className="field-label mono">TARGET PROJECT</label>
+          <select
+            className="select-ctrl"
+            style={{ width: "100%" }}
+            value={repoId}
+            onChange={(e) => setRepoId(e.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.repo_id} value={p.repo_id}>
+                {p.product_name || p.display_name} ({p.repo_id})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="field-label mono">REQUIREMENT TITLE</label>
+          <input
+            className="input-ctrl"
+            placeholder="e.g. Add Stripe webhook idempotency & dead-letter alert"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            required
+          />
+        </div>
+
+        <div>
+          <label className="field-label mono">PRIORITY</label>
+          <select
+            className="select-ctrl"
+            style={{ width: "100%" }}
+            value={priority}
+            onChange={(e) => setPriority(e.target.value)}
+          >
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="field-label mono">ACCEPTANCE CRITERIA</label>
+          <textarea
+            className="textarea-ctrl"
+            rows={3}
+            placeholder="Describe expected behaviour and verification..."
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </div>
+
+        {err && <div className="pill pill-rose">{err}</div>}
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? "Queuing..." : "Queue for Agent Pickup →"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export const WorkspaceDrawer: React.FC<{
+  open: boolean;
+  ghStatus: GitHubStatus | null;
+  onClose: () => void;
+  onSynced: () => void;
+}> = ({ open, ghStatus, onClose, onSynced }) => {
+  const [repos, setRepos] = useState<{ full_name: string }[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    if (!open || !ghStatus?.connected) return;
+    apiGet<{ repos: { full_name: string }[] }>("/api/github/repos")
+      .then((d) => {
+        const list = d.repos || [];
+        setRepos(list);
+        if (list.length > 0 && !selectedRepo) setSelectedRepo(list[0].full_name);
+      })
+      .catch(() => setRepos([]));
+  }, [open, ghStatus?.connected, selectedRepo]);
+
+  if (!open) return null;
+
+  const connectAndSync = async () => {
+    if (!selectedRepo) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      await apiPost("/api/github/connect-repo", { full_name: selectedRepo });
+      setMsg(`Synced ${selectedRepo}`);
+      onSynced();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Sync failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const syncAll = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      await apiPost("/api/github/sync", {});
+      setMsg("All connected repos synced.");
+      onSynced();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Sync failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="drawer-backdrop" onClick={onClose}>
+      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h3 style={{ margin: 0, fontSize: 17 }}>Workspace &amp; GitHub Sync</h3>
+          <button type="button" className="btn" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="list-stack">
+          <span className="field-label mono">CONNECT GITHUB REPO</span>
+          {ghStatus?.install_url && (
+            <a
+              href={ghStatus.install_url}
+              target="_blank"
+              rel="noreferrer"
+              className="btn"
+              style={{ textDecoration: "none", justifyContent: "center" }}
+            >
+              Install / Configure GitHub App <ExternalLink size={13} />
+            </a>
+          )}
+          {repos.length > 0 && (
+            <select
+              className="select-ctrl"
+              value={selectedRepo}
+              onChange={(e) => setSelectedRepo(e.target.value)}
+            >
+              {repos.map((r) => (
+                <option key={r.full_name} value={r.full_name}>
+                  {r.full_name}
+                </option>
+              ))}
+            </select>
+          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !selectedRepo}
+              onClick={connectAndSync}
+              style={{ flex: 1, justifyContent: "center" }}
+            >
+              Connect &amp; Sync
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={syncAll}>
+              <RefreshCw size={13} /> Sync All
+            </button>
+          </div>
+          {msg && <span className="pill pill-green">{msg}</span>}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const TokensModal: React.FC<{
+  open: boolean;
+  projects: ProjectInfo[];
+  onClose: () => void;
+}> = ({ open, projects, onClose }) => {
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [repoId, setRepoId] = useState(projects[0]?.repo_id || "sendrin");
+  const [newRaw, setNewRaw] = useState("");
+
+  const load = () => {
+    apiGet<{ tokens: TokenItem[] }>("/api/tokens")
+      .then((d) => setTokens(d.tokens || []))
+      .catch(() => setTokens([]));
+  };
+
+  useEffect(() => {
+    if (open) load();
+  }, [open]);
+
+  if (!open) return null;
+
+  const createToken = async () => {
+    const res = await apiPost<{ raw_token?: string; token?: string }>("/api/tokens", {
+      repo_id: repoId,
+      developer_id: "owner",
+    });
+    setNewRaw(res.raw_token || res.token || "");
+    load();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h3 style={{ margin: 0, fontSize: 18 }}>Ingest Tokens</h3>
+          <button type="button" className="btn" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: 8 }}>
+          <select
+            className="select-ctrl"
+            style={{ flex: 1 }}
+            value={repoId}
+            onChange={(e) => setRepoId(e.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.repo_id} value={p.repo_id}>
+                {p.repo_id}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="btn btn-primary" onClick={createToken}>
+            + Generate Token
+          </button>
+        </div>
+
+        {newRaw && (
+          <div className="list-row" style={{ background: "var(--accent-bg)", borderColor: "var(--accent-brd)" }}>
+            <span className="mono" style={{ fontSize: 11, wordBreak: "break-all" }}>
+              {newRaw}
+            </span>
+          </div>
+        )}
+
+        <div className="list-stack" style={{ maxHeight: 240, overflowY: "auto" }}>
+          {tokens.map((t) => (
+            <div key={t.token_id} className="list-row">
+              <div>
+                <div className="mono" style={{ fontWeight: 600, fontSize: 12 }}>
+                  {t.repo_id} · {t.token_id}
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                  {t.revoked_at ? "Revoked" : "Active"}
+                </div>
+              </div>
+              {!t.revoked_at && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    await apiPost(`/api/tokens/${t.token_id}/revoke`);
+                    load();
+                  }}
+                >
+                  Revoke
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
