@@ -10,6 +10,13 @@ from typing import Any
 
 MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_BATCH_EVENTS = 100
+MAX_BATCH_MISTAKES = 50
+MISTAKE_CATEGORIES = frozenset({
+    "untested-output", "wrong-contract", "unsafe-shortcut", "vacuous-check",
+    "process-violation", "scope-creep", "security", "regression",
+})
+MISTAKE_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
+_MISTAKE_TEXT_CAPS = {"agent": 64, "model": 128, "task": 128, "caught_by": 128, "check_added": 256, "description": 2000}
 
 
 class SlidingWindowRateLimiter:
@@ -39,6 +46,8 @@ def validate_ingest_payload(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         raise ValueError("Ingest payload must be a JSON object")
     events = payload.get("events")
+    if events is None and "mistakes" in payload:
+        events = []
     if not isinstance(events, list):
         raise ValueError("'events' must be a list")
     if len(events) > MAX_BATCH_EVENTS:
@@ -58,3 +67,38 @@ def validate_ingest_payload(payload: Any) -> list[dict[str, Any]]:
                 raise ValueError(f"events[{idx}].cost_usd must be a finite non-negative number")
         validated.append(ev)
     return validated
+
+
+def validate_mistakes(payload: Any) -> list[dict[str, Any]]:
+    """Validate the optional 'mistakes' list of an ingest payload. Absent means none."""
+    if not isinstance(payload, dict):
+        raise ValueError("Ingest payload must be a JSON object")
+    items = payload.get("mistakes")
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError("'mistakes' must be a list")
+    if len(items) > MAX_BATCH_MISTAKES:
+        raise ValueError(f"Batch exceeds max size ({MAX_BATCH_MISTAKES} mistakes)")
+    out: list[dict[str, Any]] = []
+    for idx, m in enumerate(items):
+        if not isinstance(m, dict):
+            raise ValueError(f"mistakes[{idx}] must be an object")
+        for key in ("mistake_id", "ts", "category"):
+            if not isinstance(m.get(key), str) or not m[key].strip():
+                raise ValueError(f"mistakes[{idx}].{key} is required")
+        if len(m["mistake_id"]) > 128 or len(m["ts"]) > 64:
+            raise ValueError(f"mistakes[{idx}] id or ts too long")
+        if m["category"] not in MISTAKE_CATEGORIES:
+            raise ValueError(f"mistakes[{idx}].category is not a known category")
+        if m.get("severity", "medium") not in MISTAKE_SEVERITIES:
+            raise ValueError(f"mistakes[{idx}].severity is not a known severity")
+        for key, cap in _MISTAKE_TEXT_CAPS.items():
+            val = m.get(key)
+            if val is not None and (not isinstance(val, str) or len(val) > cap):
+                raise ValueError(f"mistakes[{idx}].{key} must be text up to {cap} characters")
+        files = m.get("files")
+        if files is not None and (not isinstance(files, list) or len(files) > 20 or any(not isinstance(f, str) or len(f) > 300 for f in files)):
+            raise ValueError(f"mistakes[{idx}].files must be up to 20 short strings")
+        out.append(m)
+    return out
