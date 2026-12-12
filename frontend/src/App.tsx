@@ -36,6 +36,7 @@ import {
   OverviewData,
   PageId,
   ScorecardAgent,
+  ScorecardResponse,
   TaskItem,
 } from "./types";
 
@@ -61,6 +62,7 @@ export function App() {
   const [me, setMe] = useState<MeData | null>(null);
   const [ghStatus, setGhStatus] = useState<GitHubStatus | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [scorecardData, setScorecardData] = useState<ScorecardResponse | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -74,6 +76,12 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [eventAgentFilter, setEventAgentFilter] = useState("all");
+  const [eventTypeFilter, setEventTypeFilter] = useState("all");
+  const [eventModelFilter, setEventModelFilter] = useState("all");
+  const [eventQuery, setEventQuery] = useState("");
+  const [includeHooks, setIncludeHooks] = useState(false);
+  const [eventPage, setEventPage] = useState(1);
+  const [eventPageSize, setEventPageSize] = useState(25);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -93,11 +101,15 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     const q = selectedRepo ? `?repo=${encodeURIComponent(selectedRepo)}` : "";
-    const [ov, tk, inb, ev, mk, meRes, gh] = await Promise.all([
+    const evParams = new URLSearchParams({ limit: "1000" });
+    if (selectedRepo) evParams.set("repo", selectedRepo);
+    if (includeHooks) evParams.set("include_hooks", "true");
+    const [ov, sc, tk, inb, ev, mk, meRes, gh] = await Promise.all([
       apiGet<OverviewData>(`/api/overview${q}`).catch(() => null),
+      apiGet<ScorecardResponse>(`/api/scorecard${q}`).catch(() => null),
       apiGet<{ tasks: TaskItem[] }>(`/api/tasks${q}`).catch(() => ({ tasks: [] })),
       apiGet<{ items: InboxItem[] }>(`/api/inbox${q}`).catch(() => ({ items: [] })),
-      apiGet<{ events: EventItem[] }>(`/api/events${q ? `${q}&limit=80` : "?limit=80"}`).catch(
+      apiGet<{ events: EventItem[] }>(`/api/events?${evParams.toString()}`).catch(
         () => ({ events: [] })
       ),
       apiGet<{ mistakes: MistakeItem[] }>(`/api/mistakes${q}`).catch(() => ({ mistakes: [] })),
@@ -105,13 +117,14 @@ export function App() {
       apiGet<GitHubStatus>("/api/github/status").catch(() => null),
     ]);
     if (ov) setOverview(ov);
+    if (sc) setScorecardData(sc);
     setTasks(tk.tasks || []);
     setInbox(inb.items || []);
     setEvents(ev.events || []);
-    setMistakes(mk.mistakes || ov?.mistakes || []);
+    setMistakes(mk.mistakes || []);
     if (meRes) setMe(meRes);
     if (gh) setGhStatus(gh);
-  }, [selectedRepo]);
+  }, [selectedRepo, includeHooks]);
 
   useEffect(() => {
     refreshAll();
@@ -123,8 +136,8 @@ export function App() {
     return () => window.clearInterval(id);
   }, [live, refreshAll]);
 
-  const scorecard = useMemo(() => overview?.scorecard || [], [overview]);
-  const projects = useMemo(() => overview?.projects || [], [overview]);
+  const scorecard = useMemo(() => scorecardData?.scorecard || [], [scorecardData]);
+  const projects = useMemo(() => overview?.repos || [], [overview]);
   const filteredAgents = useMemo(() => {
     if (statusFilter === "all") return scorecard;
     return scorecard.filter((a) => a.status === statusFilter);
@@ -138,7 +151,7 @@ export function App() {
     return c;
   }, [scorecard]);
 
-  const kpis = overview?.kpis;
+  const kpis = overview?.overview;
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return { agents: scorecard.slice(0, 4), tasks: tasks.slice(0, 5) };
@@ -157,9 +170,29 @@ export function App() {
   }, [searchQuery, scorecard, tasks]);
 
   const filteredEvents = useMemo(() => {
-    if (eventAgentFilter === "all") return events;
-    return events.filter((e) => e.agent === eventAgentFilter);
-  }, [events, eventAgentFilter]);
+    const q = eventQuery.trim().toLowerCase();
+    return events.filter((e) => {
+      if (eventAgentFilter !== "all" && e.agent !== eventAgentFilter) return false;
+      if (eventTypeFilter !== "all" && e.event_type !== eventTypeFilter) return false;
+      if (eventModelFilter !== "all" && (e.model || "unrecorded") !== eventModelFilter) return false;
+      if (q) {
+        const hay = `${e.task_id || ""} ${e.summary || ""} ${e.repo || ""} ${e.event_type || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [events, eventAgentFilter, eventTypeFilter, eventModelFilter, eventQuery]);
+
+  const totalEventPages = Math.max(1, Math.ceil(filteredEvents.length / eventPageSize));
+  const safeEventPage = Math.min(eventPage, totalEventPages);
+  const pagedEvents = useMemo(() => {
+    const start = (safeEventPage - 1) * eventPageSize;
+    return filteredEvents.slice(start, start + eventPageSize);
+  }, [filteredEvents, safeEventPage, eventPageSize]);
+
+  useEffect(() => {
+    setEventPage(1);
+  }, [eventAgentFilter, eventTypeFilter, eventModelFilter, eventQuery, eventPageSize, includeHooks]);
 
   const mistakeCategories = useMemo(() => {
     const map = new Map<string, number>();
@@ -325,10 +358,10 @@ export function App() {
             <section className="kpi-grid">
               <div className="kpi-card">
                 <span className="kpi-label mono">TASKS DONE</span>
-                <span className="kpi-value mono">{kpis?.tasks_done ?? doneTasks.length}</span>
+                <span className="kpi-value mono">{kpis?.done_tasks ?? doneTasks.length}</span>
                 <div className="kpi-bar" style={{ background: "var(--accent)" }} />
                 <span className="kpi-sub">
-                  {kpis?.tasks_open ?? 0} open · {kpis?.needs_decision ?? waitingTasks.length} needs decision
+                  {kpis?.open_tasks ?? 0} open · {kpis?.waiting_owner_tasks ?? waitingTasks.length} needs decision
                 </span>
               </div>
 
@@ -346,17 +379,17 @@ export function App() {
               <div className="kpi-card">
                 <span className="kpi-label mono">TRACKING QUALITY</span>
                 <span className="kpi-value mono">
-                  {kpis?.attribution_post_fix_pct !== null &&
-                  kpis?.attribution_post_fix_pct !== undefined
-                    ? `${kpis.attribution_post_fix_pct}%`
+                  {(kpis?.attribution?.post_fix?.role_pct ?? kpis?.role_attributed_pct) !== null &&
+                  (kpis?.attribution?.post_fix?.role_pct ?? kpis?.role_attributed_pct) !== undefined
+                    ? `${kpis?.attribution?.post_fix?.role_pct ?? kpis?.role_attributed_pct}%`
                     : "—"}
                 </span>
                 <div className="kpi-bar" style={{ background: "var(--accent)" }} />
                 <span className="kpi-sub">
                   Post-fix
-                  {kpis?.attribution_pre_fix_pct !== undefined &&
-                  kpis?.attribution_pre_fix_pct !== null
-                    ? ` (${kpis.attribution_pre_fix_pct}% legacy)`
+                  {kpis?.attribution?.pre_fix?.role_pct !== undefined &&
+                  kpis?.attribution?.pre_fix?.role_pct !== null
+                    ? ` (${kpis.attribution.pre_fix.role_pct}% legacy)`
                     : ""}
                 </span>
               </div>
@@ -366,20 +399,20 @@ export function App() {
                 <span className="kpi-value mono">{kpis?.guardrail_blocks ?? 0}</span>
                 <div className="kpi-bar" style={{ background: "var(--rose)" }} />
                 <span className="kpi-sub">
-                  {kpis?.owner_actions ?? overview?.owner_summary?.total ?? 0} owner actions
+                  {kpis?.enforcement_overrides ?? overview?.owner_activity?.total ?? 0} owner actions
                 </span>
               </div>
 
               <div className="kpi-card">
                 <span className="kpi-label mono">RUN COST (7D)</span>
                 <span className="kpi-value mono">
-                  {kpis?.total_cost_usd !== null && kpis?.total_cost_usd !== undefined
-                    ? `$${kpis.total_cost_usd.toFixed(2)}`
+                  {kpis?.has_token_data && kpis?.cost_usd !== null && kpis?.cost_usd !== undefined
+                    ? `$${kpis.cost_usd.toFixed(2)}`
                     : "no data"}
                 </span>
                 <div className="kpi-bar" style={{ background: "var(--secondary)" }} />
                 <span className="kpi-sub">
-                  {kpis?.recorded_runs ? `${kpis.recorded_runs} recorded runs` : "Claude + Gemini"}
+                  {kpis?.total_events ? `${kpis.total_events} total events` : "Claude + Gemini"}
                 </span>
               </div>
             </section>
@@ -436,16 +469,16 @@ export function App() {
                 <div className="panel-header">
                   <h2 className="panel-title">Needs Your Decision &amp; Issues</h2>
                   <span className="pill pill-amber mono">
-                    {(overview?.needs_attention || []).length} items
+                    {(overview?.attention || []).length} items
                   </span>
                 </div>
                 <div className="list-stack">
-                  {(overview?.needs_attention || []).length === 0 ? (
+                  {(overview?.attention || []).length === 0 ? (
                     <div className="list-row" style={{ color: "var(--text-dim)" }}>
                       Nothing waiting for your decision right now.
                     </div>
                   ) : (
-                    (overview?.needs_attention || []).map((item) => (
+                    (overview?.attention || []).map((item) => (
                       <div key={item.id} className="list-row">
                         <div>
                           <div className="list-row-title">
@@ -548,13 +581,13 @@ export function App() {
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {(overview?.system_agents || []).map((sa) => (
+                {(scorecardData?.system_agents || []).map((sa) => (
                   <span key={sa.agent} className="pill mono">
                     <Bot size={12} /> {sa.agent} · {sa.events} ev
                   </span>
                 ))}
                 <span className="pill pill-green mono">
-                  Stale sessions: {overview?.stale_sessions ?? 0}
+                  Stale sessions: {scorecardData?.stale_sessions ?? 0}
                 </span>
               </div>
             </section>
@@ -666,7 +699,7 @@ export function App() {
                 <h2 className="panel-title">CTO Tech Review &amp; Guardrails</h2>
               </div>
               <div className="list-stack">
-                {(overview?.guardrail_breakdown || []).map((g) => (
+                {(overview?.charts?.guardrail_breakdown || []).map((g) => (
                   <div key={g.rule} className="list-row">
                     <span className="mono">{g.rule}</span>
                     <div style={{ display: "flex", gap: 6 }}>
@@ -675,11 +708,6 @@ export function App() {
                     </div>
                   </div>
                 ))}
-                {overview?.tech_review?.summary && (
-                  <div className="list-row" style={{ background: "var(--am-bg)", borderColor: "var(--am-brd)" }}>
-                    <span>{overview.tech_review.summary}</span>
-                  </div>
-                )}
               </div>
             </section>
           </div>
@@ -687,45 +715,150 @@ export function App() {
 
         {/* ACTIVITY LOG PAGE */}
         {page === "activity" && (
-          <section className="panel">
+          <section className="panel activity-panel">
             <div className="panel-header">
               <div>
                 <h2 className="panel-title">Activity &amp; Owner Audit Log</h2>
-                <p className="panel-sub">{filteredEvents.length} events shown</p>
+                <p className="panel-sub">
+                  Showing {pagedEvents.length} of {filteredEvents.length} matching events
+                </p>
               </div>
-              <select
-                className="select-ctrl"
-                value={eventAgentFilter}
-                onChange={(e) => setEventAgentFilter(e.target.value)}
-              >
-                <option value="all">All Roles</option>
-                {Array.from(new Set(events.map((e) => e.agent))).map((ag) => (
-                  <option key={ag} value={ag}>
-                    {formatRoleName(ag)}
-                  </option>
-                ))}
-              </select>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  className="input-ctrl"
+                  style={{ width: 200, height: 34, padding: "0 10px" }}
+                  placeholder="Filter task, repo, summary..."
+                  value={eventQuery}
+                  onChange={(e) => setEventQuery(e.target.value)}
+                />
+                <select
+                  className="select-ctrl"
+                  value={eventAgentFilter}
+                  onChange={(e) => setEventAgentFilter(e.target.value)}
+                >
+                  <option value="all">All Roles</option>
+                  {Array.from(new Set(events.map((e) => e.agent))).map((ag) => (
+                    <option key={ag} value={ag}>
+                      {formatRoleName(ag)}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="select-ctrl"
+                  value={eventTypeFilter}
+                  onChange={(e) => setEventTypeFilter(e.target.value)}
+                >
+                  <option value="all">All Types</option>
+                  {Array.from(new Set(events.map((e) => e.event_type))).map((et) => (
+                    <option key={et} value={et}>
+                      {et}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="select-ctrl"
+                  value={eventModelFilter}
+                  onChange={(e) => setEventModelFilter(e.target.value)}
+                >
+                  <option value="all">All Models</option>
+                  {Array.from(new Set(events.map((e) => e.model || "unrecorded"))).map((md) => (
+                    <option key={md} value={md}>
+                      {md}
+                    </option>
+                  ))}
+                </select>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={includeHooks}
+                    onChange={(e) => setIncludeHooks(e.target.checked)}
+                  />
+                  Hooks
+                </label>
+                {(eventQuery || eventAgentFilter !== "all" || eventTypeFilter !== "all" || eventModelFilter !== "all") && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setEventQuery("");
+                      setEventAgentFilter("all");
+                      setEventTypeFilter("all");
+                      setEventModelFilter("all");
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="list-stack">
-              {filteredEvents.map((ev) => (
-                <div key={ev.event_id} className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <RoleAvatar role={ev.agent} size="sm" />
-                    <div>
-                      <div className="list-row-title">
-                        {ev.summary || ev.event_type}
+
+            <div className="activity-scroll">
+              <div className="list-stack">
+                {pagedEvents.length === 0 ? (
+                  <div className="list-row" style={{ color: "var(--text-dim)" }}>
+                    0 events match the current filter.
+                  </div>
+                ) : (
+                  pagedEvents.map((ev) => (
+                    <div key={ev.event_id} className="list-row">
+                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <RoleAvatar role={ev.agent} size="sm" />
+                        <div>
+                          <div className="list-row-title">{ev.summary || ev.event_type}</div>
+                          <div className="list-row-sub mono">
+                            {ev.ts?.slice(0, 19).replace("T", " ")} · {ev.repo} · {ev.task_id}
+                          </div>
+                        </div>
                       </div>
-                      <div className="list-row-sub mono">
-                        {ev.ts?.slice(0, 19).replace("T", " ")} · {ev.repo} · {ev.task_id}
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        {ev.model && <ModelBadge model={ev.model} />}
+                        <span className="pill mono">{ev.event_type}</span>
                       </div>
                     </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                    {ev.model && <ModelBadge model={ev.model} />}
-                    <span className="pill mono">{ev.event_type}</span>
-                  </div>
-                </div>
-              ))}
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="pagination-bar">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                  Rows per page:
+                </span>
+                <select
+                  className="select-ctrl"
+                  style={{ height: 30 }}
+                  value={eventPageSize}
+                  onChange={(e) => setEventPageSize(Number(e.target.value))}
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 30 }}
+                  disabled={safeEventPage <= 1}
+                  onClick={() => setEventPage((p) => Math.max(1, p - 1))}
+                >
+                  ← Prev
+                </button>
+                <span className="mono" style={{ fontSize: 12 }}>
+                  Page {safeEventPage} of {totalEventPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 30 }}
+                  disabled={safeEventPage >= totalEventPages}
+                  onClick={() => setEventPage((p) => Math.min(totalEventPages, p + 1))}
+                >
+                  Next →
+                </button>
+              </div>
             </div>
           </section>
         )}

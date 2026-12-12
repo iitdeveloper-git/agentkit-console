@@ -116,28 +116,39 @@ export interface InboxItem {
   notes?: string;
 }
 
-export interface OverviewData {
-  kpis: {
-    tasks_done: number;
-    tasks_open?: number;
-    needs_decision?: number;
-    first_pass_pct: number | null;
-    attribution_post_fix_pct: number | null;
-    attribution_pre_fix_pct?: number | null;
-    guardrail_blocks: number;
-    owner_actions?: number;
-    total_cost_usd: number | null;
-    recorded_runs?: number;
+export interface OverviewKpis {
+  repos_count?: number;
+  total_events?: number;
+  open_tasks?: number;
+  waiting_owner_tasks?: number;
+  done_tasks?: number;
+  first_pass_pct: number | null;
+  guardrail_blocks?: number;
+  enforcement_overrides?: number;
+  has_token_data?: boolean;
+  cost_usd?: number | null;
+  role_attributed_pct?: number | null;
+  attribution?: {
+    pre_fix?: { role_pct?: number | null };
+    post_fix?: { role_pct?: number | null };
   };
+}
+
+export interface OverviewData {
+  mode?: string;
+  overview: OverviewKpis;
+  repos: ProjectInfo[];
+  attention: NeedsAttentionItem[];
+  owner_activity?: { total?: number; count?: number; latest?: string };
+  charts?: {
+    guardrail_breakdown?: { rule: string; blocks: number; overrides: number }[];
+  };
+}
+
+export interface ScorecardResponse {
   scorecard: ScorecardAgent[];
   system_agents?: { agent: string; events: number }[];
   stale_sessions?: number;
-  needs_attention: NeedsAttentionItem[];
-  owner_summary?: { total: number; latest?: string };
-  projects: ProjectInfo[];
-  mistakes?: MistakeItem[];
-  guardrail_breakdown?: { rule: string; blocks: number; overrides: number }[];
-  tech_review?: { id?: string; summary?: string; items?: { tag: string; detail: string }[] };
 }
 
 export interface MeData {

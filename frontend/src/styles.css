@@ -80,7 +80,8 @@ body,
 .app-shell {
   display: flex;
   width: 100%;
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 /* Sidebar */
@@ -217,14 +218,40 @@ body,
   color: var(--text-muted);
 }
 
-/* Main Content (Full Fluid Width) */
+/* Main Content (Full Fluid Width, Fixed Viewport Shell) */
 .main-wrap {
   flex: 1;
   min-width: 0;
+  height: 100vh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 18px 28px 32px;
+  padding: 18px 28px 28px;
   gap: 18px;
+}
+
+.activity-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.activity-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
 }
 
 .topbar {
