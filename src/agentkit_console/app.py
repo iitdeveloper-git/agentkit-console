@@ -407,6 +407,13 @@ def create_app(
         if iam.enabled and not any(o["org_id"] == target_org and o["role"] == "admin" for o in orgs):
             raise HTTPException(status_code=403, detail="Admin role required for target workspace")
         active_store.upsert_github_installation(str(installation_id), target_org)
+        if gh_cfg.enabled:
+            try:
+                tok = get_installation_token(gh_cfg, str(installation_id))
+                for repo_item in list_installation_repos(tok)[:10]:
+                    sync_github_repo(active_store, org_id=target_org, full_name=repo_item["full_name"], github_token=tok)
+            except Exception:
+                pass
         return RedirectResponse(url="/", status_code=302)
 
     @app.get("/api/github/repos")

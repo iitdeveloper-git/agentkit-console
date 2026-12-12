@@ -896,7 +896,13 @@ async function openWorkspaceDrawer() {
 
   const data = await fetchJson("/api/orgs/members");
   let ghStatus = { configured: false, installations: [], install_url: "" };
-  try { ghStatus = await fetchJson("/api/github/status"); } catch (_) {}
+  let ghRepos = [];
+  try {
+    ghStatus = await fetchJson("/api/github/status");
+    if ((ghStatus.installations || []).length && ghStatus.configured) {
+      ghRepos = (await fetchJson("/api/github/repos")).repos || [];
+    }
+  } catch (_) {}
   const isAdmin = role === "admin";
   const membersHtml = (data.members || []).map((m) => `
     <tr>
@@ -912,7 +918,7 @@ async function openWorkspaceDrawer() {
       <h4>Connect GitHub</h4>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
         ${ghStatus.install_url ? `<a class="btn btn-primary" href="${esc(ghStatus.install_url)}">Install GitHub App</a>` : `<span class="muted">Set GITHUB_APP_ID + GITHUB_APP_SLUG to enable 1-click GitHub App install.</span>`}
-        ${(ghStatus.installations || []).length ? `<input id="ghRepoName" class="input" placeholder="owner/repo" style="flex:1;min-width:160px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" /><button id="ghConnectBtn" class="btn">Connect &amp; Sync</button><button id="ghSyncAllBtn" class="btn">Sync All</button>` : ""}
+        ${(ghStatus.installations || []).length ? `${ghRepos.length ? `<select id="ghRepoName" style="flex:1;min-width:160px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)">${ghRepos.map(r=>`<option value="${esc(r.full_name)}">${esc(r.full_name)}</option>`).join("")}</select>` : `<input id="ghRepoName" class="input" placeholder="owner/repo" style="flex:1;min-width:160px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />`}<button id="ghConnectBtn" class="btn">Connect &amp; Sync</button><button id="ghSyncAllBtn" class="btn">Sync All</button>` : ""}
       </div>
       <div id="ghSyncOut" class="muted" style="margin-top:6px"></div>
     </div>
