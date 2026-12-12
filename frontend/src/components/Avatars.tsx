@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  BookOpen,
   Bot,
   BrainCircuit,
   Briefcase,
@@ -9,11 +10,14 @@ import {
   FlaskConical,
   Hammer,
   Layers,
+  Megaphone,
+  Palette,
   Rocket,
   SearchCheck,
   Server,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   UserCheck,
 } from "lucide-react";
 
@@ -122,6 +126,38 @@ const ROLE_MAP: Record<string, RoleVisual> = {
     fg: "var(--amber)",
     brd: "var(--am-brd)",
     Icon: UserCheck,
+  },
+  "market-analyst": {
+    label: "Market Analyst",
+    short: "MA",
+    bg: "var(--info-bg)",
+    fg: "var(--info)",
+    brd: "var(--info-brd)",
+    Icon: TrendingUp,
+  },
+  "sales-marketing": {
+    label: "Sales & Marketing",
+    short: "SM",
+    bg: "var(--sec-bg)",
+    fg: "var(--secondary)",
+    brd: "var(--sec-brd)",
+    Icon: Megaphone,
+  },
+  "ui-ux": {
+    label: "UI/UX",
+    short: "UX",
+    bg: "var(--am-bg)",
+    fg: "var(--amber)",
+    brd: "var(--am-brd)",
+    Icon: Palette,
+  },
+  docs: {
+    label: "Docs",
+    short: "DC",
+    bg: "var(--surface-2)",
+    fg: "var(--text-muted)",
+    brd: "var(--border)",
+    Icon: BookOpen,
   },
 };
 

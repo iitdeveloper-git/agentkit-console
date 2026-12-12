@@ -2,13 +2,15 @@ import React, { useMemo } from "react";
 import { MistakeItem, OverviewData, ScorecardAgent } from "../types";
 import { formatRoleName, ModelBadge, RoleAvatar } from "./Avatars";
 
-const PIPELINE_ORDER = [
+const EXEC_TEAM = [
   "architect",
   "builder",
-  "tester",
   "reviewer",
-  "cto",
-  "deployer",
+  "tester",
+  "security",
+  "ui-ux",
+  "docs",
+  "verifier",
 ];
 
 export const AgentFlowPipeline: React.FC<{
@@ -24,83 +26,85 @@ export const AgentFlowPipeline: React.FC<{
     return m;
   }, [scorecard]);
 
-  const nodes = useMemo(() => {
-    const out: {
-      key: string;
-      label: string;
-      status: string;
-      sub: string;
-      agent?: ScorecardAgent;
-    }[] = [
-      {
-        key: "owner",
-        label: "CEO Inbox",
-        status: inboxCount > 0 ? "waiting" : "idle",
-        sub: `${inboxCount} queued requirements`,
-      },
-    ];
-    for (const role of PIPELINE_ORDER) {
-      const ag = byRole.get(role);
-      const done = ag ? (ag.tasks_done ?? ag.completed_week ?? ag.done_count ?? 0) : 0;
-      const err = ag?.mistakes ?? 0;
-      out.push({
-        key: role,
-        label: formatRoleName(role),
-        status: ag?.status || "idle",
-        sub: ag ? `${ag.events} ev · ${done} done · ${err} err` : "0 events",
-        agent: ag,
-      });
-    }
-    return out;
-  }, [byRole, inboxCount]);
+  const renderOrb = (roleKey: string, label: string, subtitle?: string) => {
+    const ag = byRole.get(roleKey);
+    const st =
+      roleKey === "owner" ? (inboxCount > 0 ? "waiting" : "idle") : ag?.status || "idle";
+    const done = ag ? (ag.tasks_done ?? ag.completed_week ?? ag.done_count ?? 0) : 0;
+    const err = ag?.mistakes ?? 0;
+    const statLine =
+      roleKey === "owner"
+        ? `${inboxCount} queued`
+        : ag
+          ? `${ag.events} ev · ${done} done${err > 0 ? ` · ${err} err` : ""}`
+          : "0 ev";
+
+    return (
+      <button
+        key={roleKey}
+        type="button"
+        className={`org-orb-btn ${st}`}
+        disabled={!ag}
+        onClick={() => ag && onSelectAgent(ag)}
+        title={ag ? `Click to inspect ${label}` : label}
+      >
+        <div className={`orb-ring ${st}`}>
+          <div className="orb-core">
+            <RoleAvatar role={roleKey} size="sm" status={st} />
+            <span className="orb-name">{label}</span>
+          </div>
+        </div>
+        <span className="org-orb-stat mono">{subtitle || statLine}</span>
+      </button>
+    );
+  };
 
   return (
     <section className="panel pipeline-panel">
       <div className="panel-header">
         <div>
-          <h2 className="panel-title">Live Agent Execution Flow</h2>
+          <h2 className="panel-title">AgentKit Org &amp; Live Execution Flow</h2>
           <p className="panel-sub">
-            Top-to-bottom workflow with live status lighting · Click any orb to inspect
+            Top-to-bottom hierarchy with live circular lighting · Click any agent orb to inspect
           </p>
         </div>
-        <span className="pill pill-green mono">Top → Bottom</span>
+        <span className="pill pill-green mono">Live Org Flow</span>
       </div>
 
-      <div className="pipeline-chain">
-        {nodes.map((node, idx) => {
-          const st = node.status;
-          const isLit = st === "working" || st === "waiting";
-          return (
-            <React.Fragment key={node.key}>
-              <button
-                type="button"
-                className={`pipeline-node ${st}`}
-                disabled={!node.agent}
-                onClick={() => node.agent && onSelectAgent(node.agent)}
-              >
-                <div className={`orb-ring ${st}`}>
-                  <div className="orb-core">
-                    <RoleAvatar role={node.key} size="sm" status={st} />
-                    <span className="orb-name">{node.label}</span>
-                  </div>
-                </div>
-                <div className="pipeline-node-meta">
-                  <span className={`pill mono ${st === "working" ? "pill-green" : st === "waiting" ? "pill-amber" : st === "blocked" || st === "failed" ? "pill-rose" : ""}`}>
-                    {st}
-                  </span>
-                  <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                    {node.sub}
-                  </span>
-                </div>
-              </button>
-              {idx < nodes.length - 1 && (
-                <div className={`flow-connector ${isLit ? "lit" : ""}`} aria-hidden="true">
-                  <span className="flow-beam" />
-                </div>
-              )}
-            </React.Fragment>
-          );
-        })}
+      <div className="org-tree">
+        {/* Level 1: You (Owner / CEO) */}
+        <div className="org-level">
+          {renderOrb("owner", "CEO (You)", `${inboxCount} inbox · final say`)}
+        </div>
+
+        <div className="org-stem lit"><span className="flow-beam" /></div>
+        <div className="org-branch-bar" style={{ maxWidth: 420 }} />
+
+        {/* Level 2: CTO & Product Manager */}
+        <div className="org-level org-two-col">
+          <div className="org-branch-col">
+            {renderOrb("cto", "CTO")}
+            <div className="org-stem"><span className="flow-beam" /></div>
+            {renderOrb("manager", "Eng Manager")}
+          </div>
+
+          <div className="org-branch-col">
+            {renderOrb("product-manager", "Product Mgr")}
+            <div className="org-stem"><span className="flow-beam" /></div>
+            <div className="org-sub-pair">
+              {renderOrb("market-analyst", "Market Analyst")}
+              {renderOrb("sales-marketing", "Sales & Mktg")}
+            </div>
+          </div>
+        </div>
+
+        <div className="org-stem lit"><span className="flow-beam" /></div>
+        <div className="org-branch-bar" />
+
+        {/* Level 4: Execution & Quality Specialists under Eng Manager */}
+        <div className="org-exec-row">
+          {EXEC_TEAM.map((role) => renderOrb(role, formatRoleName(role)))}
+        </div>
       </div>
     </section>
   );
