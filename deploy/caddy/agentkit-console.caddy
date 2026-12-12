@@ -1,0 +1,3 @@
+console.iitdeveloper.com {
+    reverse_proxy agentkit-console:3045
+}
