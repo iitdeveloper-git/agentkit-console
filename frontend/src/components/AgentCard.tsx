@@ -15,12 +15,13 @@ export const AgentCard: React.FC<{
   onSelect: (a: ScorecardAgent) => void;
 }> = ({ agent, onSelect }) => {
   const st = STATUS_META[agent.status] || STATUS_META.idle;
+  const doneTotal = agent.tasks_done ?? agent.completed_week ?? agent.done_7d ?? agent.done_count ?? 0;
   const passLabel =
-    agent.done_count < 5 || agent.first_pass_pct === null
+    doneTotal < 5 || agent.first_pass_pct === null
       ? "— pass"
       : `${agent.first_pass_pct}% pass`;
   const passCls =
-    agent.done_count < 5 || agent.first_pass_pct === null
+    doneTotal < 5 || agent.first_pass_pct === null
       ? ""
       : agent.first_pass_pct >= 70
         ? "pill-green"
@@ -58,12 +59,12 @@ export const AgentCard: React.FC<{
       </div>
 
       <div className="agent-meta-row">
-        <span className="pill mono">Done: {agent.done_7d ?? agent.done_count}</span>
+        <span className="pill mono">Done: {doneTotal}</span>
         <span className="pill mono">Pending: {agent.pending_count}</span>
         <span className={`pill mono ${agent.mistakes > 0 ? "pill-rose" : ""}`}>
           Err: {agent.mistakes}
         </span>
-        {agent.current_task && (
+        {agent.current_task && agent.current_task !== "—" && (
           <span className="pill mono">{agent.current_task}</span>
         )}
       </div>

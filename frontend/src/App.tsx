@@ -246,7 +246,7 @@ export function App() {
               id === "agents"
                 ? scorecard.length
                 : id === "tasks"
-                  ? waitingTasks.length + inbox.filter((i) => i.status === "queued").length
+                  ? tasks.length + inbox.length
                   : id === "projects"
                     ? projects.length
                     : null;
@@ -626,7 +626,7 @@ export function App() {
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {(scorecardData?.system_agents || []).map((sa) => (
+                {(scorecardData?.system_scorecard || scorecardData?.system_agents || []).map((sa) => (
                   <span key={sa.agent} className="pill mono">
                     <Bot size={12} /> {sa.agent} · {sa.events} ev
                   </span>

@@ -19,7 +19,7 @@ export const AgentDrawer: React.FC<{
 
   useEffect(() => {
     if (!agent) return;
-    apiGet<{ events: EventItem[] }>(`/api/events?agent=${encodeURIComponent(agent.agent)}&limit=15`)
+    apiGet<{ events: EventItem[] }>(`/api/events?role=${encodeURIComponent(agent.agent)}&limit=20`)
       .then((d) => setEvents(d.events || []))
       .catch(() => setEvents([]));
   }, [agent]);

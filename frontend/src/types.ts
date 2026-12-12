@@ -23,7 +23,9 @@ export interface ScorecardAgent {
   current_task?: string;
   current_stage?: string;
   pending_count: number;
-  done_count: number;
+  tasks_done?: number;
+  completed_week?: number;
+  done_count?: number;
   done_7d?: number;
   mistakes: number;
   first_pass_pct: number | null;
@@ -147,6 +149,7 @@ export interface OverviewData {
 
 export interface ScorecardResponse {
   scorecard: ScorecardAgent[];
+  system_scorecard?: { agent: string; events: number }[];
   system_agents?: { agent: string; events: number }[];
   stale_sessions?: number;
 }
