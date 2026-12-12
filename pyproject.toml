@@ -4,20 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentkit-console"
-version = "0.1.0"
-description = "Read-only local & multi-repo control plane UI for AgentKit ecosystems (P2 local SQLite mode)"
+version = "0.3.0"
+description = "Read-only local & remote multi-repo control plane UI for AgentKit ecosystems (P2 local SQLite + P3 Postgres/IAM/Sendrin)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
 dependencies = [
   "fastapi>=0.110",
   "uvicorn>=0.29",
+  "httpx>=0.27",
+  "PyJWT[crypto]>=2.8",
 ]
 
 [project.optional-dependencies]
+server = [
+  "psycopg[binary]>=3.2",
+]
 dev = [
   "pytest>=8.0",
   "httpx>=0.27",
+  "psycopg[binary]>=3.2",
 ]
 
 [project.scripts]

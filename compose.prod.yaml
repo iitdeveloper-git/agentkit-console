@@ -1,0 +1,18 @@
+services:
+  agentkit-console:
+    build: .
+    container_name: agentkit-console
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:3045:3045"
+    networks:
+      - iitd_data_network
+      - iitd_edge_network
+
+networks:
+  iitd_data_network:
+    external: true
+  iitd_edge_network:
+    external: true
