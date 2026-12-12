@@ -903,6 +903,9 @@ def create_app(
 
     @app.get("/")
     def index() -> FileResponse:
+        dist_index = STATIC_DIR / "dist" / "index.html"
+        if dist_index.is_file():
+            return FileResponse(dist_index)
         return FileResponse(STATIC_DIR / "index.html")
 
     return app

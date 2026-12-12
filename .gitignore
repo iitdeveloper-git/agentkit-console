@@ -8,3 +8,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 .worktrees/
+frontend/node_modules/
+src/agentkit_console/static/dist/
