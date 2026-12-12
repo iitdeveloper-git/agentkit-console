@@ -82,6 +82,8 @@ export function App() {
   const [includeHooks, setIncludeHooks] = useState(false);
   const [eventPage, setEventPage] = useState(1);
   const [eventPageSize, setEventPageSize] = useState(25);
+  const [donePage, setDonePage] = useState(1);
+  const donePageSize = 8;
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -208,6 +210,12 @@ export function App() {
   );
   const inProgressTasks = tasks.filter((t) => t.status === "in-progress");
   const doneTasks = tasks.filter((t) => t.status === "done");
+  const totalDonePages = Math.max(1, Math.ceil(doneTasks.length / donePageSize));
+  const safeDonePage = Math.min(donePage, totalDonePages);
+  const pagedDoneTasks = doneTasks.slice(
+    (safeDonePage - 1) * donePageSize,
+    safeDonePage * donePageSize
+  );
 
   return (
     <div className="app-shell">
@@ -320,7 +328,7 @@ export function App() {
         </div>
       </aside>
 
-      <main className="main-wrap">
+      <main className={`main-wrap ${page === "tasks" || page === "activity" ? "fixed-board" : ""}`}>
         <header className="topbar">
           <div className="topbar-left">
             <button
@@ -627,18 +635,20 @@ export function App() {
                 <strong>CEO Inbox</strong>
                 <span className="pill pill-green mono">{inbox.length}</span>
               </div>
-              {inbox.map((i) => (
-                <div key={i.inbox_id} className="kanban-card">
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                      {i.repo_id}
-                    </span>
-                    <span className="pill pill-green mono">{i.status}</span>
+              <div className="kanban-col-scroll">
+                {inbox.map((i) => (
+                  <div key={i.inbox_id} className="kanban-card">
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                        {i.repo_id}
+                      </span>
+                      <span className="pill pill-green mono">{i.status}</span>
+                    </div>
+                    <div style={{ fontWeight: 600 }}>{i.title}</div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{i.priority}</div>
                   </div>
-                  <div style={{ fontWeight: 600 }}>{i.title}</div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{i.priority}</div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
 
             <div className="kanban-col">
@@ -646,16 +656,18 @@ export function App() {
                 <strong>In Progress</strong>
                 <span className="pill pill-sec mono">{inProgressTasks.length}</span>
               </div>
-              {inProgressTasks.map((t) => (
-                <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>{t.task_id}</span>
-                    <RoleAvatar role={t.owner_agent || "builder"} size="sm" />
-                  </div>
-                  <div style={{ fontWeight: 600 }}>{t.title || t.task_id}</div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{t.product_name || t.repo}</div>
-                </button>
-              ))}
+              <div className="kanban-col-scroll">
+                {inProgressTasks.map((t) => (
+                  <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>{t.task_id}</span>
+                      <RoleAvatar role={t.owner_agent || "builder"} size="sm" />
+                    </div>
+                    <div style={{ fontWeight: 600 }}>{t.title || t.task_id}</div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{t.product_name || t.repo}</div>
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="kanban-col">
@@ -663,18 +675,20 @@ export function App() {
                 <strong>Needs Decision</strong>
                 <span className="pill pill-amber mono">{waitingTasks.length}</span>
               </div>
-              {waitingTasks.map((t) => (
-                <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>{t.task_id}</span>
-                    <span className="pill pill-amber mono">{t.risk}</span>
-                  </div>
-                  <div style={{ fontWeight: 600 }}>{t.title || t.task_id}</div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    {t.pr_number ? `PR #${t.pr_number}` : t.repo}
-                  </div>
-                </button>
-              ))}
+              <div className="kanban-col-scroll">
+                {waitingTasks.map((t) => (
+                  <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>{t.task_id}</span>
+                      <span className="pill pill-amber mono">{t.risk}</span>
+                    </div>
+                    <div style={{ fontWeight: 600 }}>{t.title || t.task_id}</div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {t.pr_number ? `PR #${t.pr_number}` : t.repo}
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="kanban-col">
@@ -682,16 +696,43 @@ export function App() {
                 <strong>Done</strong>
                 <span className="pill mono">{doneTasks.length}</span>
               </div>
-              {doneTasks.slice(0, 12).map((t) => (
-                <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>{t.task_id}</span>
-                    <RoleAvatar role={t.owner_agent || "builder"} size="sm" />
-                  </div>
-                  <div style={{ fontWeight: 600 }}>{t.title || t.task_id}</div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{t.product_name || t.repo}</div>
-                </button>
-              ))}
+              <div className="kanban-col-scroll">
+                {pagedDoneTasks.map((t) => (
+                  <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>{t.task_id}</span>
+                      <RoleAvatar role={t.owner_agent || "builder"} size="sm" />
+                    </div>
+                    <div style={{ fontWeight: 600 }}>{t.title || t.task_id}</div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{t.product_name || t.repo}</div>
+                  </button>
+                ))}
+              </div>
+              {totalDonePages > 1 && (
+                <div className="kanban-col-footer">
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, padding: "0 8px", fontSize: 11 }}
+                    disabled={safeDonePage <= 1}
+                    onClick={() => setDonePage((p) => Math.max(1, p - 1))}
+                  >
+                    ← Prev
+                  </button>
+                  <span className="mono" style={{ color: "var(--text-dim)" }}>
+                    {safeDonePage} / {totalDonePages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, padding: "0 8px", fontSize: 11 }}
+                    disabled={safeDonePage >= totalDonePages}
+                    onClick={() => setDonePage((p) => Math.min(totalDonePages, p + 1))}
+                  >
+                    Next →
+                  </button>
+                </div>
+              )}
             </div>
           </section>
         )}
