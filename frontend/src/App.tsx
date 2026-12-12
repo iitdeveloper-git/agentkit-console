@@ -166,10 +166,6 @@ export function App() {
 
   const scorecard = useMemo(() => scorecardData?.scorecard || [], [scorecardData]);
   const projects = useMemo(() => overview?.repos || [], [overview]);
-  const filteredAgents = useMemo(() => {
-    if (statusFilter === "all") return scorecard;
-    return scorecard.filter((a) => a.status === statusFilter);
-  }, [scorecard, statusFilter]);
 
   const statusCounts = useMemo(() => {
     const c = { working: 0, waiting: 0, blocked: 0, idle: 0, stale: 0 };
@@ -589,55 +585,11 @@ export function App() {
               <AgentFlowPipeline
                 scorecard={scorecard}
                 inboxCount={inbox.filter((i) => i.status === "queued").length}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                statusCounts={statusCounts}
                 onSelectAgent={setSelectedAgent}
               />
-
-              <section className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h2 className="panel-title">Agent Team</h2>
-                    <p className="panel-sub">
-                      Derived from live hooks &amp; task queues · Click any role for timeline &amp; coaching
-                    </p>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {(
-                      [
-                        ["all", `All (${scorecard.length})`, ""],
-                        ["working", `${statusCounts.working} Working`, "pill-green"],
-                        ["waiting", `${statusCounts.waiting} Waiting`, "pill-amber"],
-                        ["blocked", `${statusCounts.blocked} Blocked`, "pill-rose"],
-                        ["idle", `${statusCounts.idle} Idle`, ""],
-                      ] as const
-                    ).map(([key, label, cls]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        className={`pill mono ${cls}`}
-                        style={{
-                          cursor: "pointer",
-                          outline: statusFilter === key ? "2px solid var(--accent)" : "none",
-                        }}
-                        onClick={() => setStatusFilter(key)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {filteredAgents.length === 0 ? (
-                  <div className="list-row" style={{ color: "var(--text-dim)" }}>
-                    0 agents match this status filter.
-                  </div>
-                ) : (
-                  <div className="agent-grid">
-                    {filteredAgents.map((ag) => (
-                      <AgentCard key={ag.agent} agent={ag} onSelect={setSelectedAgent} />
-                    ))}
-                  </div>
-                )}
-              </section>
             </div>
 
             <AnalyticsBento
