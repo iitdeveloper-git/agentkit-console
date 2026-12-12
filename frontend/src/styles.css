@@ -859,7 +859,7 @@ body,
 
 .flow-canvas {
   position: relative;
-  min-width: 780px;
+  min-width: 920px;
   height: 490px;
   transition: transform 150ms ease;
 }
@@ -916,8 +916,8 @@ body,
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04), 0 0 0 3px var(--node-bg, transparent);
   cursor: pointer;
   color: inherit;
-  min-width: 142px;
-  max-width: 176px;
+  min-width: 152px;
+  max-width: 210px;
   transition: transform 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
 }
 
