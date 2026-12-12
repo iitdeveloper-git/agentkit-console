@@ -12,18 +12,48 @@ import httpx
 from agentkit_console.store import ConsoleStore
 
 
-def send_via_sendrin(title: str, detail: str, severity: str) -> bool:
-    api_url = os.environ.get("SENDRIN_API_URL", "https://sendrin.com").rstrip("/")
+def _sendrin_recipient(channel: str) -> dict[str, str]:
+    if channel in {"sms", "whatsapp"}:
+        phone = os.environ.get("SENDRIN_RECIPIENT_PHONE", "").strip()
+        if phone:
+            return {"phone": phone}
+    if channel == "in_app":
+        uid = os.environ.get("SENDRIN_RECIPIENT_USER_ID", "").strip()
+        if uid:
+            return {"user_id": uid}
+    email = os.environ.get("SENDRIN_RECIPIENT_EMAIL", "").strip() or os.environ.get("ALERT_EMAIL_TO", "").strip()
+    return {"email": email} if email else {}
+
+
+def send_via_sendrin(title: str, detail: str, severity: str, *, idempotency_key: str = "") -> bool:
+    api_url = os.environ.get("SENDRIN_API_URL", "https://api.sendrin.com").rstrip("/")
     api_key = os.environ.get("SENDRIN_API_KEY", "").strip()
-    channel = os.environ.get("SENDRIN_CHANNEL", "alerts").strip()
-    if not api_key:
+    channel = os.environ.get("SENDRIN_CHANNEL", "email").strip()
+    event_key = os.environ.get("SENDRIN_EVENT_KEY", "agentkit.alert").strip()
+    recipient = _sendrin_recipient(channel)
+    if not api_key or not recipient:
         return False
+    idem = idempotency_key or f"agentkit-{abs(hash((title, detail, severity)))}"
     try:
         with httpx.Client(timeout=5.0) as client:
             resp = client.post(
                 f"{api_url}/api/v1/notifications",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"channel": channel, "severity": severity, "title": title, "message": detail},
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Idempotency-Key": idem,
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "event_key": event_key,
+                    "channel": channel,
+                    "recipient": recipient,
+                    "data": {
+                        "severity": severity,
+                        "title": title,
+                        "message": detail,
+                        "source": "agentkit-console",
+                    },
+                },
             )
             return 200 <= resp.status_code < 300
     except Exception:
@@ -74,7 +104,7 @@ def dispatch_alerts(store: ConsoleStore, *, cooldown_minutes: int = 60) -> list[
         title = str(alert.get("title") or "AgentKit Alert")
         detail = str(alert.get("detail") or "")
         severity = str(alert.get("severity") or "warning")
-        if send_via_sendrin(title, detail, severity):
+        if send_via_sendrin(title, detail, severity, idempotency_key=f"agentkit-{key}"):
             store.record_alert(key, "sendrin", severity, title, detail, fallback_used=False)
             dispatched.append({"alert_key": key, "channel": "sendrin", "fallback_used": False})
         else:

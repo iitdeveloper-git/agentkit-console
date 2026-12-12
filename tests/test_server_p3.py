@@ -193,3 +193,39 @@ def test_self_service_tokens_api_and_developer_isolation(tmp_path) -> None:
     # Write-only ingest token cannot call /api/tokens
     assert TestClient(app).get("/api/tokens", headers={"Authorization": f"Bearer {own_raw}"}).status_code == 403
     store.close()
+
+
+def test_sendrin_dispatch_matches_docs_api_contract(monkeypatch) -> None:
+    from agentkit_console.alerts import send_via_sendrin
+
+    monkeypatch.setenv("SENDRIN_API_URL", "https://api.sendrin.com")
+    monkeypatch.setenv("SENDRIN_API_KEY", "sk_test_sendrin")
+    monkeypatch.setenv("SENDRIN_EVENT_KEY", "agentkit.alert")
+    monkeypatch.setenv("SENDRIN_CHANNEL", "email")
+    monkeypatch.setenv("SENDRIN_RECIPIENT_EMAIL", "ravi@iitdeveloper.com")
+
+    captured: dict = {}
+
+    class _Resp:
+        status_code = 202
+
+    class _Client:
+        def __init__(self, timeout=5.0): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return _Resp()
+
+    with mock.patch("agentkit_console.alerts.httpx.Client", _Client):
+        assert send_via_sendrin("Stale builder", "No activity 20m", "warning", idempotency_key="agentkit-stale-1") is True
+
+    assert captured["url"] == "https://api.sendrin.com/api/v1/notifications"
+    assert captured["headers"]["Authorization"] == "Bearer sk_test_sendrin"
+    assert captured["headers"]["Idempotency-Key"] == "agentkit-stale-1"
+    assert captured["json"]["event_key"] == "agentkit.alert"
+    assert captured["json"]["channel"] == "email"
+    assert captured["json"]["recipient"] == {"email": "ravi@iitdeveloper.com"}
+    assert captured["json"]["data"]["title"] == "Stale builder"
