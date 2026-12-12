@@ -323,3 +323,45 @@ body:not(.show-tech) .tech-only { display: none !important; }
 .topbar-right { flex-wrap: wrap; gap: 8px; }
 .attn-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
 #userBadge { font-weight: 600; color: var(--text-primary); border-color: rgba(59, 130, 246, 0.3); }
+
+/* Modern Glass & Elevation Polish */
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(ellipse 75% 40% at 55% -12%, rgba(59, 130, 246, 0.15), transparent 70%),
+    radial-gradient(ellipse 50% 30% at 90% 10%, rgba(99, 102, 241, 0.08), transparent 65%),
+    var(--bg-canvas);
+}
+.sidebar { backdrop-filter: blur(14px); }
+.brand-logo {
+  background: linear-gradient(135deg, #3b82f6 0%, #6366f1 100%);
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+}
+.topbar {
+  backdrop-filter: blur(14px);
+  background: rgba(10, 15, 28, 0.72);
+}
+html[data-theme="light"] .topbar { background: rgba(255, 255, 255, 0.82); }
+.panel, .kpi-card, .agent-card, .project-card, .k-card, .attn-card {
+  transition: transform var(--transition), border-color var(--transition), box-shadow var(--transition);
+}
+.kpi-card:hover, .agent-card:hover, .project-card:hover, .k-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.35);
+}
+.btn-primary {
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.32);
+}
+.drawer {
+  width: min(600px, 95vw);
+  backdrop-filter: blur(18px);
+  box-shadow: -16px 0 48px rgba(0, 0, 0, 0.5);
+}
+.data-table th {
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.data-table tr:hover td { background: rgba(148, 163, 184, 0.05); }
