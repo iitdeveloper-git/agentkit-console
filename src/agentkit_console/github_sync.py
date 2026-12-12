@@ -133,6 +133,7 @@ def sync_github_repo(
         display_name = rid
         product_name = rid
         profile = "standard"
+        branch = ""
         eco_resp = c.get(f"https://api.github.com/repos/{full_name}/contents/ecosystem.yaml", headers=headers)
         if eco_resp.status_code == 200:
             eco_text = _decode_github_file(eco_resp.json())
@@ -144,6 +145,8 @@ def sync_github_repo(
                     product_name = s.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'") or product_name
                 elif s.startswith("profile:"):
                     profile = s.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'") or profile
+                elif s.startswith("integration_branch:"):
+                    branch = s.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'") or branch
 
         store.upsert_project(
             rid,
@@ -189,9 +192,15 @@ def sync_github_repo(
                         }
 
         # 3. Fetch tasks/{queue}/TASK-*.md
+        ref_qs = f"?ref={branch}" if branch else ""
         synced: list[dict[str, Any]] = []
         for queue in TASK_QUEUES:
-            q_resp = c.get(f"https://api.github.com/repos/{full_name}/contents/tasks/{queue}", headers=headers)
+            q_resp = c.get(f"https://api.github.com/repos/{full_name}/contents/tasks/{queue}{ref_qs}", headers=headers)
+            if q_resp.status_code != 200 and ref_qs:
+                q_resp = c.get(f"https://api.github.com/repos/{full_name}/contents/tasks/{queue}", headers=headers)
+                ref_qs_file = ""
+            else:
+                ref_qs_file = ref_qs
             if q_resp.status_code != 200 or not isinstance(q_resp.json(), list):
                 continue
             for item in q_resp.json():
@@ -199,7 +208,7 @@ def sync_github_repo(
                 if not (name.startswith("TASK-") and name.endswith(".md")):
                     continue
                 tid = name[:-3]
-                f_resp = c.get(f"https://api.github.com/repos/{full_name}/contents/tasks/{queue}/{name}", headers=headers)
+                f_resp = c.get(f"https://api.github.com/repos/{full_name}/contents/tasks/{queue}/{name}{ref_qs_file}", headers=headers)
                 if f_resp.status_code != 200:
                     continue
                 parsed = parse_task_markdown(tid, queue, _decode_github_file(f_resp.json()))
