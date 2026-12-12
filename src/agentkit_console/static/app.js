@@ -798,6 +798,87 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c && c.resize && c.resize()));
 
+async function loadSessionAndTokens() {
+  try {
+    const me = await fetchJson("/api/me");
+    state.me = me;
+    const badge = document.getElementById("userBadge");
+    const tokBtn = document.getElementById("tokensBtn");
+    if (me.user && badge) {
+      badge.textContent = `${me.user.name || me.user.email} · ${me.user.role}`;
+      badge.classList.remove("hidden");
+    }
+    if (me.server_mode && tokBtn) {
+      tokBtn.classList.remove("hidden");
+    }
+  } catch (_) {}
+}
+
+async function openTokensDrawer() {
+  const drawer = document.getElementById("drawer");
+  const title = document.getElementById("drawerTitle");
+  const meta = document.getElementById("drawerMeta");
+  const body = document.getElementById("drawerBody");
+  const u = state.me?.user;
+  title.textContent = "Profile & Ingest Tokens";
+  meta.textContent = u ? `${u.email || u.name} · role: ${u.role}` : "Server mode";
+  drawer.classList.add("open");
+
+  const data = await fetchJson("/api/tokens");
+  const rows = (data.tokens || []).map((t) => `
+    <tr>
+      <td><code>${esc(t.token_id)}</code></td>
+      <td>${esc(t.repo_id)}</td>
+      <td>${esc(t.developer_id)}</td>
+      <td>${t.revoked_at ? '<span class="pill">revoked</span>' : '<span class="pill">active</span>'}</td>
+      <td>${t.revoked_at ? "" : `<button class="btn" data-rot="${esc(t.token_id)}">Rotate</button> <button class="btn" data-rev="${esc(t.token_id)}">Revoke</button>`}</td>
+    </tr>`).join("");
+
+  body.innerHTML = `
+    <div style="margin-bottom:14px">
+      <h4>Generate Write-Only Ingest Token</h4>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <input id="newTokRepo" class="input" placeholder="repo id (e.g. sendrin, agentkit)" style="flex:1;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" />
+        <button id="genTokBtn" class="btn btn-primary">Create Token</button>
+      </div>
+      <div id="newTokOut" class="muted" style="margin-top:8px"></div>
+    </div>
+    <table class="data-table">
+      <thead><tr><th>ID</th><th>Repo</th><th>Developer</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5" class="muted">No tokens yet.</td></tr>'}</tbody>
+    </table>`;
+
+  document.getElementById("genTokBtn").addEventListener("click", async () => {
+    const repo = document.getElementById("newTokRepo").value.trim();
+    if (!repo) return;
+    const res = await fetch("/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo_id: repo }) });
+    const out = await res.json();
+    if (res.ok && out.token) {
+      const origin = window.location.origin;
+      document.getElementById("newTokOut").innerHTML = `
+        <div style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">
+          <div><strong>Copy now (shown once):</strong></div>
+          <pre style="white-space:pre-wrap;word-break:break-all;margin:6px 0">export AGENTKIT_CONSOLE_URL=${esc(origin)}\nexport AGENTKIT_INGEST_TOKEN=${esc(out.token)}</pre>
+        </div>`;
+    }
+  });
+  body.querySelectorAll("[data-rot]").forEach((b) => b.addEventListener("click", async () => {
+    const res = await fetch(`/api/tokens/${encodeURIComponent(b.dataset.rot)}/rotate`, { method: "POST" });
+    const out = await res.json();
+    await openTokensDrawer();
+    if (res.ok && out.token) {
+      document.getElementById("newTokOut").innerHTML = `<pre style="white-space:pre-wrap;word-break:break-all">Rotated token: ${esc(out.token)}</pre>`;
+    }
+  }));
+  body.querySelectorAll("[data-rev]").forEach((b) => b.addEventListener("click", async () => {
+    await fetch(`/api/tokens/${encodeURIComponent(b.dataset.rev)}/revoke`, { method: "POST" });
+    await openTokensDrawer();
+  }));
+}
+
+document.getElementById("tokensBtn").addEventListener("click", () => openTokensDrawer().catch(console.error));
+
 restoreFromUrl();
+loadSessionAndTokens();
 refreshAll().catch((err) => { document.getElementById("lastUpdated").textContent = `Error: ${err.message}`; });
 setInterval(() => { if (document.getElementById("autoRefresh").checked) refreshAll().catch(console.error); }, 15000);

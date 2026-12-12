@@ -155,3 +155,41 @@ def test_alerts_sendrin_primary_fallback_and_dedup(tmp_path) -> None:
         assert sent_again == []
 
     store.close()
+
+
+def test_self_service_tokens_api_and_developer_isolation(tmp_path) -> None:
+    store = _make_store(tmp_path)
+    iam = IAMConfig(
+        issuer="https://auth.iitdeveloper.com/realms/iitd",
+        client_id="agentkit-console",
+        client_secret="secret",
+        redirect_uri="https://agentkit.iitdeveloper.com/auth/callback",
+        session_secret="test-session-secret",
+        owner_emails=frozenset({"ravi@iitdeveloper.com"}),
+        cto_emails=frozenset(),
+    )
+    app = create_app(store=store, iam_config=iam)
+    owner_client = TestClient(app)
+    dev_client = TestClient(app)
+
+    owner_client.cookies.set(COOKIE_NAME, sign_session({"sub": "u1", "email": "ravi@iitdeveloper.com", "name": "Ravi", "role": "owner"}, iam.session_secret))
+    dev_client.cookies.set(COOKIE_NAME, sign_session({"sub": "u2", "email": "dev@iitdeveloper.com", "name": "Dev", "role": "developer"}, iam.session_secret))
+
+    r_own = owner_client.post("/api/tokens", json={"repo_id": "sendrin"})
+    assert r_own.status_code == 200
+    own_tok_id = r_own.json()["record"]["token_id"]
+    own_raw = r_own.json()["token"]
+
+    r_dev = dev_client.post("/api/tokens", json={"repo_id": "agentkit", "developer_id": "spoofed", "role": "owner"})
+    assert r_dev.status_code == 200
+    assert r_dev.json()["record"]["developer_id"] == "dev@iitdeveloper.com"
+    assert r_dev.json()["record"]["role"] == "developer"
+
+    # Developer only sees their own token, cannot revoke owner's token
+    assert len(dev_client.get("/api/tokens").json()["tokens"]) == 1
+    assert len(owner_client.get("/api/tokens").json()["tokens"]) == 2
+    assert dev_client.post(f"/api/tokens/{own_tok_id}/revoke").status_code == 403
+
+    # Write-only ingest token cannot call /api/tokens
+    assert TestClient(app).get("/api/tokens", headers={"Authorization": f"Bearer {own_raw}"}).status_code == 403
+    store.close()

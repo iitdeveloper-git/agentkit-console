@@ -154,7 +154,74 @@ def create_app(
     @app.get("/api/me")
     def me(request: Request) -> dict[str, Any]:
         user = getattr(request.state, "user", None)
-        return {"authenticated": bool(user), "user": user, "iam_enabled": iam.enabled}
+        return {
+            "authenticated": bool(user),
+            "user": user,
+            "iam_enabled": iam.enabled,
+            "server_mode": active_store is not None,
+        }
+
+    def _current_actor(request: Request) -> tuple[str, str]:
+        user = getattr(request.state, "user", None)
+        if user:
+            dev_id = str(user.get("email") or user.get("name") or "user")
+            return dev_id, str(user.get("role") or "developer")
+        return "owner", "owner"
+
+    @app.get("/api/tokens")
+    def list_tokens(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
+        dev_id, role = _current_actor(request)
+        rows = active_store.list_tokens()
+        if role != "owner":
+            rows = [r for r in rows if r["developer_id"] == dev_id]
+        return {"tokens": rows}
+
+    @app.post("/api/tokens")
+    async def create_token_endpoint(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
+        dev_id, actor_role = _current_actor(request)
+        body = await request.json()
+        repo_id = str((body or {}).get("repo_id") or "").strip()
+        if not repo_id:
+            raise HTTPException(status_code=400, detail="repo_id is required")
+        target_dev = str((body or {}).get("developer_id") or dev_id).strip()
+        target_role = str((body or {}).get("role") or actor_role).strip()
+        if actor_role != "owner":
+            target_dev = dev_id
+            target_role = actor_role
+        raw_token, rec = active_store.create_token(repo_id, target_dev, role=target_role)
+        return {"token": raw_token, "record": rec}
+
+    @app.post("/api/tokens/{token_id}/rotate")
+    def rotate_token_endpoint(token_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
+        dev_id, actor_role = _current_actor(request)
+        existing = next((t for t in active_store.list_tokens() if t["token_id"] == token_id), None)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Token not found")
+        if actor_role != "owner" and existing["developer_id"] != dev_id:
+            raise HTTPException(status_code=403, detail="Cannot rotate another developer's token")
+        res = active_store.rotate_token(token_id)
+        assert res is not None
+        raw_token, rec = res
+        return {"token": raw_token, "record": rec}
+
+    @app.post("/api/tokens/{token_id}/revoke")
+    def revoke_token_endpoint(token_id: str, request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Tokens API is only enabled in server mode")
+        dev_id, actor_role = _current_actor(request)
+        existing = next((t for t in active_store.list_tokens() if t["token_id"] == token_id), None)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Token not found")
+        if actor_role != "owner" and existing["developer_id"] != dev_id:
+            raise HTTPException(status_code=403, detail="Cannot revoke another developer's token")
+        active_store.revoke_token(token_id)
+        return {"revoked": True, "token_id": token_id}
 
     @app.post("/api/v1/ingest")
     async def ingest(request: Request) -> dict[str, Any]:
