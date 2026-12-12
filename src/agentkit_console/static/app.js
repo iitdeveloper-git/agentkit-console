@@ -804,9 +804,13 @@ async function loadSessionAndTokens() {
     state.me = me;
     const badge = document.getElementById("userBadge");
     const tokBtn = document.getElementById("tokensBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
     if (me.user && badge) {
       badge.textContent = `${me.user.name || me.user.email} · ${me.user.role}`;
       badge.classList.remove("hidden");
+    }
+    if (me.authenticated && logoutBtn) {
+      logoutBtn.classList.remove("hidden");
     }
     if (me.server_mode && tokBtn) {
       tokBtn.classList.remove("hidden");
@@ -877,6 +881,10 @@ async function openTokensDrawer() {
 }
 
 document.getElementById("tokensBtn").addEventListener("click", () => openTokensDrawer().catch(console.error));
+document.getElementById("logoutBtn").addEventListener("click", async () => {
+  await fetch("/auth/logout", { method: "POST" });
+  window.location.href = "/";
+});
 
 restoreFromUrl();
 loadSessionAndTokens();
