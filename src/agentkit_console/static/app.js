@@ -841,6 +841,8 @@ async function openWorkspaceDrawer() {
   drawer.classList.add("open");
 
   const data = await fetchJson("/api/orgs/members");
+  let ghStatus = { configured: false, installations: [], install_url: "" };
+  try { ghStatus = await fetchJson("/api/github/status"); } catch (_) {}
   const isAdmin = role === "admin";
   const membersHtml = (data.members || []).map((m) => `
     <tr>
@@ -852,6 +854,14 @@ async function openWorkspaceDrawer() {
 
   body.innerHTML = `
     ${isAdmin ? `
+    <div style="margin-bottom:14px">
+      <h4>Connect GitHub</h4>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        ${ghStatus.install_url ? `<a class="btn btn-primary" href="${esc(ghStatus.install_url)}">Install GitHub App</a>` : `<span class="muted">Set GITHUB_APP_ID + GITHUB_APP_SLUG to enable 1-click GitHub App install.</span>`}
+        ${(ghStatus.installations || []).length ? `<input id="ghRepoName" class="input" placeholder="owner/repo" style="flex:1;min-width:160px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)" /><button id="ghConnectBtn" class="btn">Connect &amp; Sync</button><button id="ghSyncAllBtn" class="btn">Sync All</button>` : ""}
+      </div>
+      <div id="ghSyncOut" class="muted" style="margin-top:6px"></div>
+    </div>
     <div style="margin-bottom:14px">
       <h4>Add Project (Manual)</h4>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
@@ -886,6 +896,26 @@ async function openWorkspaceDrawer() {
     </div>`;
 
   if (isAdmin) {
+    const ghBtn = document.getElementById("ghConnectBtn");
+    if (ghBtn) {
+      ghBtn.addEventListener("click", async () => {
+        const full_name = document.getElementById("ghRepoName").value.trim();
+        if (!full_name) return;
+        const res = await fetch("/api/github/connect-repo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ full_name }) });
+        const out = await res.json();
+        document.getElementById("ghSyncOut").textContent = res.ok ? `Synced ${out.synced_tasks} tasks from ${out.full_name}` : (out.detail || "Sync failed");
+        if (res.ok) await refreshAll();
+      });
+    }
+    const ghSyncAll = document.getElementById("ghSyncAllBtn");
+    if (ghSyncAll) {
+      ghSyncAll.addEventListener("click", async () => {
+        const res = await fetch("/api/github/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        const out = await res.json();
+        document.getElementById("ghSyncOut").textContent = res.ok ? `Synced ${(out.synced || []).length} repo(s)` : (out.detail || "Sync failed");
+        if (res.ok) await refreshAll();
+      });
+    }
     document.getElementById("addProjBtn").addEventListener("click", async () => {
       const repo_id = document.getElementById("newProjId").value.trim();
       const display_name = document.getElementById("newProjName").value.trim() || repo_id;

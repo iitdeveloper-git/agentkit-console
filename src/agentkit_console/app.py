@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import secrets
@@ -12,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from agentkit_console.alerts import dispatch_alerts
 from agentkit_console.auth import (
     COOKIE_NAME,
     IAMConfig,
@@ -19,6 +22,13 @@ from agentkit_console.auth import (
     exchange_code_for_user,
     sign_session,
     verify_session,
+)
+from agentkit_console.github_sync import (
+    GitHubAppConfig,
+    get_installation_token,
+    list_installation_repos,
+    sync_github_repo,
+    verify_github_signature,
 )
 from agentkit_console.ingest import MAX_PAYLOAD_BYTES, SlidingWindowRateLimiter, validate_ingest_payload
 from agentkit_console.reader import (
@@ -41,17 +51,40 @@ def create_app(
     database_url: str | None = None,
     store: ConsoleStore | None = None,
     iam_config: IAMConfig | None = None,
+    github_config: GitHubAppConfig | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
 ) -> FastAPI:
     db_url = database_url if database_url is not None else os.environ.get("DATABASE_URL", "").strip()
     active_store = store if store is not None else (ConsoleStore(db_url) if db_url else None)
     iam = iam_config if iam_config is not None else IAMConfig.from_env()
+    gh_cfg = github_config if github_config is not None else GitHubAppConfig.from_env()
     limiter = rate_limiter if rate_limiter is not None else SlidingWindowRateLimiter()
     repo_configs: list[RepoConfig] = [] if active_store is not None else resolve_repo_configs(repo_paths or [])
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        task = None
+        interval = int(os.environ.get("ALERT_INTERVAL_SECONDS", "300") or "0")
+        if active_store is not None and interval > 0:
+            async def _alert_loop():
+                while True:
+                    try:
+                        dispatch_alerts(active_store)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(interval)
+            task = asyncio.create_task(_alert_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+
     app = FastAPI(
         title="AgentKit Console (P3 Server Mode)" if active_store is not None else "AgentKit Console (P2 Local Mode)",
         description="Read-only local & remote multi-repo control plane for AgentKit ecosystems.",
         version="0.3.0",
+        lifespan=_lifespan,
     )
     oauth_states: dict[str, float] = {}
 
@@ -66,7 +99,7 @@ def create_app(
         path = request.url.path
         if path == "/api/health" or path.startswith("/auth/") or path.startswith("/static/"):
             return await call_next(request)
-        if path == "/api/v1/ingest":
+        if path in {"/api/v1/ingest", "/api/webhooks/github"}:
             return await call_next(request)
         # Write-only ingest tokens must never read console data.
         raw_tok = _bearer_token(request)
@@ -340,6 +373,114 @@ def create_app(
         if not active_store.delete_project(oid, repo_id):
             raise HTTPException(status_code=404, detail="Project not found")
         return {"deleted": True, "repo_id": repo_id}
+
+    @app.get("/api/github/status")
+    def github_status(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="GitHub sync is only enabled in server mode")
+        _, role, oid = _current_actor(request)
+        installs = active_store.list_github_installations(oid)
+        install_url = (
+            f"https://github.com/apps/{gh_cfg.app_slug}/installations/new?state={oid}"
+            if gh_cfg.app_slug and role == "admin"
+            else ""
+        )
+        return {
+            "configured": gh_cfg.enabled,
+            "app_slug": gh_cfg.app_slug,
+            "install_url": install_url,
+            "installations": installs,
+        }
+
+    @app.get("/api/github/callback")
+    def github_callback(
+        request: Request,
+        installation_id: str = Query(...),
+        state: str = Query(default=""),
+    ):
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="GitHub sync is only enabled in server mode")
+        _, oid = _require_admin(request)
+        target_org = state or oid
+        orgs = getattr(request.state, "orgs", [])
+        if iam.enabled and not any(o["org_id"] == target_org and o["role"] == "admin" for o in orgs):
+            raise HTTPException(status_code=403, detail="Admin role required for target workspace")
+        active_store.upsert_github_installation(str(installation_id), target_org)
+        return RedirectResponse(url="/", status_code=302)
+
+    @app.get("/api/github/repos")
+    def github_repos(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="GitHub sync is only enabled in server mode")
+        _, oid = _require_admin(request)
+        if not gh_cfg.enabled:
+            raise HTTPException(status_code=400, detail="GitHub App is not configured")
+        installs = active_store.list_github_installations(oid)
+        if not installs:
+            return {"repos": []}
+        tok = get_installation_token(gh_cfg, installs[0]["installation_id"])
+        repos_list = list_installation_repos(tok)
+        return {"repos": [{"full_name": r["full_name"], "name": r["name"], "private": r.get("private", False)} for r in repos_list]}
+
+    @app.post("/api/github/connect-repo")
+    async def github_connect_repo(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="GitHub sync is only enabled in server mode")
+        _, oid = _require_admin(request)
+        if not gh_cfg.enabled:
+            raise HTTPException(status_code=400, detail="GitHub App is not configured")
+        body = await request.json()
+        full_name = str((body or {}).get("full_name") or "").strip()
+        if "/" not in full_name:
+            raise HTTPException(status_code=400, detail="full_name (owner/repo) is required")
+        installs = active_store.list_github_installations(oid)
+        if not installs:
+            raise HTTPException(status_code=400, detail="No GitHub App installation connected to this workspace")
+        tok = get_installation_token(gh_cfg, installs[0]["installation_id"])
+        res = sync_github_repo(active_store, org_id=oid, full_name=full_name, github_token=tok)
+        return {"status": "ok", **res}
+
+    @app.post("/api/github/sync")
+    async def github_sync_now(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="GitHub sync is only enabled in server mode")
+        _, oid = _require_admin(request)
+        if not gh_cfg.enabled:
+            raise HTTPException(status_code=400, detail="GitHub App is not configured")
+        body = await request.json()
+        repo_id = str((body or {}).get("repo_id") or "").strip()
+        projects = active_store.list_projects(org_id=oid)
+        targets = [p for p in projects if p.get("github_repo_full_name") and (not repo_id or p["repo_id"] == repo_id)]
+        installs = active_store.list_github_installations(oid)
+        if not installs:
+            raise HTTPException(status_code=400, detail="No GitHub App installation connected to this workspace")
+        tok = get_installation_token(gh_cfg, installs[0]["installation_id"])
+        synced = [sync_github_repo(active_store, org_id=oid, full_name=p["github_repo_full_name"], github_token=tok, repo_id=p["repo_id"]) for p in targets]
+        return {"status": "ok", "synced": synced}
+
+    @app.post("/api/webhooks/github")
+    async def github_webhook(request: Request) -> dict[str, Any]:
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="GitHub webhook is only enabled in server mode")
+        body = await request.body()
+        sig = request.headers.get("x-hub-signature-256")
+        if not verify_github_signature(body, sig, gh_cfg.webhook_secret):
+            raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
+        event_name = request.headers.get("x-github-event", "")
+        payload = json.loads(body.decode("utf-8"))
+        inst_id = str((payload.get("installation") or {}).get("id") or "")
+        repo_full = str((payload.get("repository") or {}).get("full_name") or "")
+        if event_name == "installation" and payload.get("action") == "created" and inst_id:
+            login = str(((payload.get("installation") or {}).get("account") or {}).get("login") or "")
+            active_store.upsert_github_installation(inst_id, DEFAULT_ORG_ID, account_login=login)
+            return {"status": "ok", "event": "installation"}
+        if inst_id and repo_full and event_name in {"push", "pull_request", "check_suite", "check_run"}:
+            inst = active_store.get_github_installation_by_id(inst_id)
+            if inst and gh_cfg.enabled:
+                tok = get_installation_token(gh_cfg, inst_id)
+                res = sync_github_repo(active_store, org_id=inst["org_id"], full_name=repo_full, github_token=tok)
+                return {"status": "ok", "event": event_name, **res}
+        return {"status": "ignored", "event": event_name}
 
     @app.get("/api/tokens")
     def list_tokens(request: Request) -> dict[str, Any]:

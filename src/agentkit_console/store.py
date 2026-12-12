@@ -150,6 +150,33 @@ SCHEMA_STATEMENTS = (
         fallback_used INTEGER NOT NULL DEFAULT 0
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS github_installations (
+        installation_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        account_login TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS synced_tasks (
+        org_id TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        risk TEXT NOT NULL DEFAULT 'Medium',
+        status TEXT NOT NULL DEFAULT 'backlog',
+        owner_agent TEXT NOT NULL DEFAULT 'builder',
+        claimed_by TEXT NOT NULL DEFAULT 'unclaimed',
+        pr_number INTEGER,
+        pr_url TEXT NOT NULL DEFAULT '',
+        pr_state TEXT NOT NULL DEFAULT '',
+        ci_status TEXT NOT NULL DEFAULT '',
+        head_sha TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, repo_id, task_id)
+    )
+    """,
 )
 
 
@@ -614,6 +641,64 @@ class ConsoleStore:
                 duplicates += 1
         return {"accepted": len(events), "inserted": inserted, "duplicates": duplicates}
 
+    # ---- GitHub App Installations & Synced Tasks (Phase 2) ----
+
+    def upsert_github_installation(self, installation_id: str, org_id: str, account_login: str = "") -> dict[str, Any]:
+        now = _now_iso()
+        existing = self._exec("SELECT installation_id FROM github_installations WHERE installation_id = ?", (installation_id,), fetch="one")
+        if existing:
+            self._exec(
+                "UPDATE github_installations SET org_id = ?, account_login = ? WHERE installation_id = ?",
+                (org_id, account_login, installation_id),
+            )
+        else:
+            self._exec(
+                "INSERT INTO github_installations (installation_id, org_id, account_login, created_at) VALUES (?, ?, ?, ?)",
+                (installation_id, org_id, account_login, now),
+            )
+        return {"installation_id": installation_id, "org_id": org_id, "account_login": account_login}
+
+    def list_github_installations(self, org_id: str) -> list[dict[str, Any]]:
+        return self._exec("SELECT * FROM github_installations WHERE org_id = ? ORDER BY created_at DESC", (org_id,), fetch="all")
+
+    def get_github_installation_by_id(self, installation_id: str) -> dict[str, Any] | None:
+        return self._exec("SELECT * FROM github_installations WHERE installation_id = ?", (installation_id,), fetch="one")
+
+    def replace_synced_tasks(self, org_id: str, repo_id: str, tasks: list[dict[str, Any]]) -> int:
+        now = _now_iso()
+        self._exec("DELETE FROM synced_tasks WHERE org_id = ? AND repo_id = ?", (org_id, repo_id))
+        for t in tasks:
+            self._exec(
+                """
+                INSERT INTO synced_tasks (
+                    org_id, repo_id, task_id, title, risk, status, owner_agent, claimed_by,
+                    pr_number, pr_url, pr_state, ci_status, head_sha, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    org_id,
+                    repo_id,
+                    str(t["task_id"]),
+                    str(t.get("title") or t["task_id"]),
+                    str(t.get("risk") or "Medium"),
+                    str(t.get("status") or "backlog"),
+                    str(t.get("owner_agent") or "builder"),
+                    str(t.get("claimed_by") or "unclaimed"),
+                    t.get("pr_number"),
+                    str(t.get("pr_url") or ""),
+                    str(t.get("pr_state") or ""),
+                    str(t.get("ci_status") or ""),
+                    str(t.get("head_sha") or ""),
+                    now,
+                ),
+            )
+        return len(tasks)
+
+    def list_synced_tasks(self, org_id: str | None = None) -> list[dict[str, Any]]:
+        if org_id:
+            return self._exec("SELECT * FROM synced_tasks WHERE org_id = ? ORDER BY task_id ASC", (org_id,), fetch="all")
+        return self._exec("SELECT * FROM synced_tasks ORDER BY task_id ASC", fetch="all")
+
     # ---- Alert deduplication ----
 
     def should_send_alert(self, alert_key: str, cooldown_minutes: int = 60) -> bool:
@@ -746,6 +831,50 @@ class ConsoleStore:
                 }
             )
 
+        raw_tasks = self.list_synced_tasks(org_id=org_id)
+        if repo_filter:
+            raw_tasks = [t for t in raw_tasks if t["repo_id"] == repo_filter]
+        if role_filter:
+            raw_tasks = [t for t in raw_tasks if t["owner_agent"] == role_filter]
+        if stage_filter:
+            raw_tasks = [t for t in raw_tasks if t["status"] == stage_filter]
+        if search_filter:
+            q_s = search_filter.lower()
+            raw_tasks = [t for t in raw_tasks if q_s in t["task_id"].lower() or q_s in t["title"].lower()]
+
+        tasks_out = [
+            {
+                "task_id": t["task_id"],
+                "repo": t["repo_id"],
+                "repo_id": t["repo_id"],
+                "title": t["title"],
+                "risk": t["risk"],
+                "status": t["status"],
+                "owner_agent": t["owner_agent"],
+                "claimed_by": t["claimed_by"],
+                "pr_number": t.get("pr_number"),
+                "pr_url": t.get("pr_url") or "",
+                "pr_state": t.get("pr_state") or "",
+                "ci_status": t.get("ci_status") or "",
+                "head_sha": t.get("head_sha") or "",
+                "age_label": "synced",
+            }
+            for t in raw_tasks
+        ]
+        for t in tasks_out:
+            if t["status"] in ("waiting-owner", "waiting-review"):
+                alerts.append(
+                    {
+                        "id": f"task:{t['repo_id']}:{t['task_id']}",
+                        "severity": "warning" if t["status"] == "waiting-owner" else "info",
+                        "title": f"{t['task_id']} ({t['repo_id']})",
+                        "detail": f"{'Needs your decision' if t['status'] == 'waiting-owner' else 'Waiting review'} · {t['title']}",
+                        "pr_url": t["pr_url"],
+                        "task_id": t["task_id"],
+                        "repo": t["repo_id"],
+                    }
+                )
+
         repos_out = [
             {
                 "repo_id": p["repo_id"],
@@ -781,7 +910,7 @@ class ConsoleStore:
             },
             "agent_status_counts": {"working": 0, "waiting": 0, "blocked": 0, "idle": len(scorecard), "stale": 0},
             "owner_activity": {"overrides": overrides[:50], "total_overrides": len(overrides)},
-            "tasks": [],
+            "tasks": tasks_out,
             "events": events_out,
             "scorecard": scorecard,
             "system_scorecard": {},
