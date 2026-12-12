@@ -584,6 +584,7 @@ export function App() {
             <div className="overview-flow-grid">
               <AgentFlowPipeline
                 scorecard={scorecard}
+                events={events}
                 inboxCount={inbox.filter((i) => i.status === "queued").length}
                 statusFilter={statusFilter}
                 onStatusFilterChange={setStatusFilter}
@@ -595,6 +596,7 @@ export function App() {
             <AnalyticsBento
               scorecard={scorecard}
               mistakes={mistakes}
+              events={events}
               overview={overview}
               onSelectAgent={setSelectedAgent}
             />

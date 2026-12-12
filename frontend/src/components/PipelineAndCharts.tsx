@@ -1,41 +1,66 @@
-import React, { useMemo } from "react";
-import { MistakeItem, OverviewData, ScorecardAgent } from "../types";
+import React, { useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Cpu,
+  GitBranch,
+  Layers,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { EventItem, MistakeItem, OverviewData, ScorecardAgent } from "../types";
 import { formatRoleName, ModelBadge, RoleAvatar } from "./Avatars";
 
-const EXEC_TEAM = [
-  "architect",
-  "builder",
-  "reviewer",
-  "tester",
-  "security",
-  "deployer",
-  "orchestrator",
-  "verifier",
-  "ui-ux",
-  "docs",
-];
-
-const ORB_ACCENT: Record<string, { color: string; bg: string; glow: string }> = {
-  owner: { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.22)" },
-  cto: { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.22)" },
-  "product-manager": { color: "var(--secondary)", bg: "var(--sec-bg)", glow: "rgba(180, 83, 9, 0.2)" },
-  manager: { color: "var(--secondary)", bg: "var(--sec-bg)", glow: "rgba(180, 83, 9, 0.2)" },
-  "market-analyst": { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.22)" },
-  "sales-marketing": { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.2)" },
-  architect: { color: "var(--secondary)", bg: "var(--sec-bg)", glow: "rgba(180, 83, 9, 0.2)" },
-  builder: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.26)" },
-  reviewer: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.24)" },
-  tester: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.24)" },
-  security: { color: "var(--rose)", bg: "var(--ro-bg)", glow: "rgba(220, 38, 38, 0.22)" },
-  deployer: { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.22)" },
-  orchestrator: { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.2)" },
-  verifier: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.24)" },
-  "ui-ux": { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.2)" },
-  docs: { color: "var(--text-dim)", bg: "var(--surface-2)", glow: "rgba(115, 115, 115, 0.16)" },
+const ROLE_ACCENT: Record<string, { color: string; bg: string; glow: string; sub: string }> = {
+  owner: { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.24)", sub: "Final say" },
+  cto: { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.22)", sub: "Plan & review" },
+  "product-manager": { color: "var(--secondary)", bg: "var(--sec-bg)", glow: "rgba(180, 83, 9, 0.2)", sub: "Specs & RICE" },
+  manager: { color: "var(--secondary)", bg: "var(--sec-bg)", glow: "rgba(180, 83, 9, 0.2)", sub: "Queue & gates" },
+  "market-analyst": { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.22)", sub: "Market intel" },
+  "sales-marketing": { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.2)", sub: "GTM & growth" },
+  architect: { color: "var(--secondary)", bg: "var(--sec-bg)", glow: "rgba(180, 83, 9, 0.2)", sub: "System design" },
+  builder: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.3)", sub: "Implement code" },
+  reviewer: { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.24)", sub: "Review PRs" },
+  tester: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.24)", sub: "Run tests" },
+  security: { color: "var(--rose)", bg: "var(--ro-bg)", glow: "rgba(220, 38, 38, 0.22)", sub: "Audit & rules" },
+  deployer: { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.22)", sub: "Ship & health" },
+  orchestrator: { color: "var(--info)", bg: "var(--in-bg)", glow: "rgba(37, 99, 235, 0.2)", sub: "Dispatch runs" },
+  verifier: { color: "var(--accent)", bg: "var(--accent-bg)", glow: "rgba(21, 128, 61, 0.24)", sub: "Verify checks" },
+  "ui-ux": { color: "var(--amber)", bg: "var(--am-bg)", glow: "rgba(217, 119, 6, 0.2)", sub: "Design & UX" },
+  docs: { color: "var(--text-dim)", bg: "var(--surface-2)", glow: "rgba(115, 115, 115, 0.16)", sub: "Docs & guides" },
 };
+
+interface FlowNodeSpec {
+  role: string;
+  label: string;
+  xPct: number;
+  yPct: number;
+}
+
+const FLOW_NODES: FlowNodeSpec[] = [
+  { role: "owner", label: "CEO (You)", xPct: 50, yPct: 9 },
+  { role: "cto", label: "CTO", xPct: 30, yPct: 28 },
+  { role: "product-manager", label: "Product Mgr", xPct: 74, yPct: 28 },
+  { role: "manager", label: "Eng Manager", xPct: 30, yPct: 48 },
+  { role: "market-analyst", label: "Market Analyst", xPct: 64, yPct: 48 },
+  { role: "sales-marketing", label: "Sales & Mktg", xPct: 86, yPct: 48 },
+  { role: "architect", label: "Architect", xPct: 10, yPct: 70 },
+  { role: "builder", label: "Builder", xPct: 30, yPct: 70 },
+  { role: "reviewer", label: "Reviewer", xPct: 50, yPct: 70 },
+  { role: "tester", label: "Tester", xPct: 70, yPct: 70 },
+  { role: "security", label: "Security", xPct: 90, yPct: 70 },
+  { role: "deployer", label: "Deployer", xPct: 10, yPct: 90 },
+  { role: "orchestrator", label: "Orchestrator", xPct: 30, yPct: 90 },
+  { role: "verifier", label: "Verifier", xPct: 50, yPct: 90 },
+  { role: "ui-ux", label: "UI/UX", xPct: 70, yPct: 90 },
+  { role: "docs", label: "Docs", xPct: 90, yPct: 90 },
+];
 
 export const AgentFlowPipeline: React.FC<{
   scorecard: ScorecardAgent[];
+  events: EventItem[];
   inboxCount: number;
   statusFilter: string;
   onStatusFilterChange: (f: string) => void;
@@ -43,12 +68,17 @@ export const AgentFlowPipeline: React.FC<{
   onSelectAgent: (ag: ScorecardAgent) => void;
 }> = ({
   scorecard,
+  events,
   inboxCount,
   statusFilter,
   onStatusFilterChange,
   statusCounts,
   onSelectAgent,
 }) => {
+  const [zoom, setZoom] = useState(1);
+  const [inspectorTab, setInspectorTab] = useState<"details" | "logs" | "metrics">("details");
+  const [inspectedRole, setInspectedRole] = useState<string>("");
+
   const byRole = useMemo(() => {
     const m = new Map<string, ScorecardAgent>();
     for (const a of scorecard) {
@@ -57,193 +87,451 @@ export const AgentFlowPipeline: React.FC<{
     return m;
   }, [scorecard]);
 
-  const anyWorking = statusCounts.working > 0;
+  const activeRole = useMemo(() => {
+    if (inspectedRole && byRole.has(inspectedRole)) return inspectedRole;
+    const working = scorecard.find((s) => s.status === "working");
+    if (working) return working.agent.toLowerCase();
+    if (byRole.has("builder")) return "builder";
+    return scorecard[0]?.agent.toLowerCase() || "builder";
+  }, [inspectedRole, byRole, scorecard]);
 
-  const renderOrb = (roleKey: string, label: string, subtitle?: string) => {
-    const ag = byRole.get(roleKey);
-    const st =
-      roleKey === "owner" ? (inboxCount > 0 ? "waiting" : "idle") : ag?.status || "idle";
-    const done = ag ? (ag.tasks_done ?? ag.completed_week ?? ag.done_count ?? 0) : 0;
-    const pend = ag?.pending_count ?? 0;
-    const err = ag?.mistakes ?? 0;
-    const passText =
-      ag?.first_pass_pct !== null && ag?.first_pass_pct !== undefined
-        ? `${ag.first_pass_pct}% pass`
-        : "— pass";
-    const accent = ORB_ACCENT[roleKey] || ORB_ACCENT.builder;
-    const dimmed =
-      statusFilter !== "all" &&
-      (roleKey === "owner" ? st !== statusFilter : !ag || st !== statusFilter);
+  const inspectedAgent = byRole.get(activeRole) || null;
 
-    const statusBadgeClass =
-      st === "working"
-        ? "pill-green"
-        : st === "waiting"
-          ? "pill-amber"
-          : st === "blocked" || st === "failed"
-            ? "pill-rose"
-            : "";
+  const roleEvents = useMemo(() => {
+    return events
+      .filter((e) => (e.agent || "").toLowerCase() === activeRole)
+      .slice(0, 12);
+  }, [events, activeRole]);
 
-    const statusDot =
-      st === "working" ? "●" : st === "waiting" ? "◐" : st === "blocked" || st === "failed" ? "■" : "○";
-    const statusLabel = st.charAt(0).toUpperCase() + st.slice(1);
-
-    return (
-      <button
-        key={roleKey}
-        type="button"
-        className={`org-orb-btn ${st}${dimmed ? " dimmed" : ""}`}
-        disabled={!ag}
-        onClick={() => ag && onSelectAgent(ag)}
-        title={ag ? `Click to inspect ${label}` : label}
-        style={
-          {
-            "--orb-color": accent.color,
-            "--orb-bg": accent.bg,
-            "--orb-glow": accent.glow,
-          } as React.CSSProperties
-        }
-      >
-        <div className={`orb-ring ${st}`}>
-          <div className="orb-core">
-            <RoleAvatar role={roleKey} size="md" status={st} />
-            <span className="orb-name">{label}</span>
-          </div>
-        </div>
-
-        <div className="orb-meta-card">
-          <div className="orb-meta-top">
-            <span className={`pill mono ${statusBadgeClass}`} style={{ padding: "1px 6px", fontSize: 10 }}>
-              {statusDot} {statusLabel}
-            </span>
-            {roleKey !== "owner" && (
-              <span className="mono" style={{ fontSize: 10, color: "var(--text-dim)" }}>
-                {passText}
-              </span>
-            )}
-          </div>
-
-          {roleKey === "owner" ? (
-            <div className="orb-meta-stats mono">{subtitle || `${inboxCount} inbox · final say`}</div>
-          ) : (
-            <div className="orb-meta-stats mono">
-              <span>Done: {done}</span>
-              <span>Pend: {pend}</span>
-              <span className={err > 0 ? "orb-err-val" : ""}>Err: {err}</span>
-            </div>
-          )}
-
-          {ag && ag.models && ag.models.length > 0 && (
-            <div className="orb-meta-models">
-              {ag.models.slice(0, 2).map((m) => (
-                <span
-                  key={m.model}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-                >
-                  <ModelBadge model={m.model} />
-                  <span className="mono" style={{ fontSize: 9.5, color: "var(--text-dim)" }}>
-                    ({m.events})
-                  </span>
-                </span>
-              ))}
-              {ag.models.length > 2 && (
-                <span className="mono" style={{ fontSize: 10, color: "var(--text-dim)" }}>
-                  +{ag.models.length - 2}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      </button>
-    );
-  };
+  const builderAg = byRole.get("builder");
+  const builderDone = builderAg ? (builderAg.tasks_done ?? builderAg.completed_week ?? builderAg.done_count ?? 0) : 0;
 
   return (
-    <section className="panel pipeline-panel">
-      <div className="panel-header">
-        <div>
-          <h2 className="panel-title">AgentKit Org &amp; Live Execution Flow</h2>
-          <p className="panel-sub">
-            Live team hierarchy, statuses &amp; model usage · Click any role for timeline &amp; coaching
-          </p>
+    <div className="exec-split-layout">
+      {/* LEFT: Interactive Execution Flow */}
+      <section className="panel pipeline-panel">
+        <div className="panel-header">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <GitBranch size={16} color="var(--accent)" />
+            <div>
+              <h2 className="panel-title">Execution Flow</h2>
+              <p className="panel-sub">
+                Live AgentKit hierarchy · Click any pill node to inspect in real time
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <div className="zoom-controls">
+              <button
+                type="button"
+                className="icon-btn"
+                title="Zoom Out"
+                onClick={() => setZoom((z) => Math.max(0.82, +(z - 0.08).toFixed(2)))}
+              >
+                <ZoomOut size={13} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Zoom In"
+                onClick={() => setZoom((z) => Math.min(1.16, +(z + 0.08).toFixed(2)))}
+              >
+                <ZoomIn size={13} />
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ fontSize: 11, padding: "4px 8px" }}
+                onClick={() => setZoom(1)}
+              >
+                <Maximize2 size={11} /> Fit View
+              </button>
+            </div>
+
+            {(
+              [
+                ["all", `All (${scorecard.length})`, ""],
+                ["working", `${statusCounts.working} Working`, "pill-green"],
+                ["waiting", `${statusCounts.waiting} Waiting`, "pill-amber"],
+                ["blocked", `${statusCounts.blocked} Blocked`, "pill-rose"],
+                ["idle", `${statusCounts.idle} Idle`, ""],
+              ] as const
+            ).map(([key, label, cls]) => (
+              <button
+                key={key}
+                type="button"
+                className={`pill mono ${cls}`}
+                style={{
+                  cursor: "pointer",
+                  outline: statusFilter === key ? "2px solid var(--accent)" : "none",
+                }}
+                onClick={() => onStatusFilterChange(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+
+        <div className="flow-canvas-scroll">
+          <div
+            className="flow-canvas"
+            style={{ transform: `scale(${zoom})`, transformOrigin: "top center" }}
+          >
+            {/* Curved Bezier SVG Connectors */}
+            <svg
+              className="flow-svg"
+              viewBox="0 0 1000 500"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {/* CEO -> CTO & PM */}
+              <path d="M 500 56 C 500 102, 300 94, 300 132" className="flow-edge lit" />
+              <path d="M 500 56 C 500 102, 740 94, 740 132" className="flow-edge lit" />
+
+              {/* CTO -> Eng Manager */}
+              <path d="M 300 156 L 300 232" className="flow-edge lit" />
+
+              {/* PM -> Market Analyst & Sales & Mktg */}
+              <path d="M 740 156 C 740 198, 640 194, 640 232" className="flow-edge" />
+              <path d="M 740 156 C 740 198, 860 194, 860 232" className="flow-edge" />
+
+              {/* Eng Manager -> Execution Bus -> Row 4A */}
+              <path d="M 300 256 C 300 302, 100 296, 100 342" className="flow-edge" />
+              <path d="M 300 256 L 300 342" className="flow-edge lit" />
+              <path d="M 300 256 C 300 302, 500 296, 500 342" className="flow-edge lit" />
+              <path d="M 300 256 C 300 302, 700 296, 700 342" className="flow-edge" />
+              <path d="M 300 256 C 300 302, 900 296, 900 342" className="flow-edge" />
+
+              {/* Row 4A -> Row 4B */}
+              <path d="M 100 366 L 100 442" className="flow-edge" />
+              <path d="M 300 366 L 300 442" className="flow-edge" />
+              <path d="M 500 366 L 500 442" className="flow-edge" />
+              <path d="M 700 366 L 700 442" className="flow-edge" />
+              <path d="M 900 366 L 900 442" className="flow-edge" />
+            </svg>
+
+            {/* Edge Data Badges */}
+            {inboxCount > 0 && (
+              <span className="flow-edge-badge mono" style={{ left: "39%", top: "17%" }}>
+                {inboxCount} queued
+              </span>
+            )}
+            {builderDone > 0 && (
+              <span className="flow-edge-badge mono" style={{ left: "30%", top: "59%" }}>
+                {builderDone} done
+              </span>
+            )}
+
+            {/* Pill Nodes */}
+            {FLOW_NODES.map((node) => {
+              const ag = byRole.get(node.role);
+              const st =
+                node.role === "owner"
+                  ? inboxCount > 0
+                    ? "waiting"
+                    : "idle"
+                  : ag?.status || "idle";
+              const accent = ROLE_ACCENT[node.role] || ROLE_ACCENT.builder;
+              const isSelected = activeRole === node.role;
+              const done = ag ? (ag.tasks_done ?? ag.completed_week ?? ag.done_count ?? 0) : 0;
+              const err = ag?.mistakes ?? 0;
+              const dimmed =
+                statusFilter !== "all" &&
+                (node.role === "owner" ? st !== statusFilter : !ag || st !== statusFilter);
+
+              const sub =
+                node.role === "owner"
+                  ? `${inboxCount} inbox · final say`
+                  : ag
+                    ? `${ag.events} ev · ${done} done${err > 0 ? ` · ${err} err` : ""}`
+                    : accent.sub;
+
+              return (
+                <button
+                  key={node.role}
+                  type="button"
+                  disabled={!ag && node.role !== "owner"}
+                  onClick={() => {
+                    if (ag) setInspectedRole(node.role);
+                  }}
+                  className={`flow-pill-node ${st}${isSelected ? " selected" : ""}${dimmed ? " dimmed" : ""}`}
+                  style={
+                    {
+                      left: `${node.xPct}%`,
+                      top: `${node.yPct}%`,
+                      "--node-color": accent.color,
+                      "--node-bg": accent.bg,
+                      "--node-glow": accent.glow,
+                    } as React.CSSProperties
+                  }
+                  title={ag ? `Inspect ${node.label}` : node.label}
+                >
+                  <RoleAvatar role={node.role} size="sm" status={st} />
+                  <div className="flow-pill-text">
+                    <span className="flow-pill-title">{node.label}</span>
+                    <span className="flow-pill-sub mono">{sub}</span>
+                  </div>
+                  <span className={`flow-status-dot ${st}`} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* RIGHT: Live Agent Inspector */}
+      <aside className="panel inspector-panel">
+        <div className="inspector-tabs">
           {(
             [
-              ["all", `All (${scorecard.length})`, ""],
-              ["working", `${statusCounts.working} Working`, "pill-green"],
-              ["waiting", `${statusCounts.waiting} Waiting`, "pill-amber"],
-              ["blocked", `${statusCounts.blocked} Blocked`, "pill-rose"],
-              ["idle", `${statusCounts.idle} Idle`, ""],
+              ["details", "Agent Details"],
+              ["logs", "Execution Logs"],
+              ["metrics", "Metrics"],
             ] as const
-          ).map(([key, label, cls]) => (
+          ).map(([tab, label]) => (
             <button
-              key={key}
+              key={tab}
               type="button"
-              className={`pill mono ${cls}`}
-              style={{
-                cursor: "pointer",
-                outline: statusFilter === key ? "2px solid var(--accent)" : "none",
-              }}
-              onClick={() => onStatusFilterChange(key)}
+              className={`inspector-tab${inspectorTab === tab ? " active" : ""}`}
+              onClick={() => setInspectorTab(tab)}
             >
               {label}
             </button>
           ))}
         </div>
-      </div>
 
-      <div className="org-tree">
-        {/* Level 1: You (Owner / CEO) */}
-        <div className="org-level">
-          {renderOrb("owner", "CEO (You)", `${inboxCount} inbox · final say`)}
-        </div>
-
-        <div className={`org-stem ${anyWorking || inboxCount > 0 ? "lit" : "lit"}`}>
-          <span className="flow-beam" />
-        </div>
-        <div className="org-branch-bar" style={{ maxWidth: 460 }} />
-
-        {/* Level 2: CTO & Product Manager */}
-        <div className="org-level org-two-col">
-          <div className="org-branch-col">
-            {renderOrb("cto", "CTO")}
-            <div className={`org-stem ${anyWorking ? "lit" : ""}`}>
-              <span className="flow-beam" />
-            </div>
-            {renderOrb("manager", "Eng Manager")}
+        {!inspectedAgent ? (
+          <div className="list-row" style={{ color: "var(--text-dim)" }}>
+            Select an agent node to inspect live details.
           </div>
+        ) : (
+          <div className="inspector-body">
+            <div className="inspector-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <RoleAvatar
+                  role={inspectedAgent.agent}
+                  size="md"
+                  status={inspectedAgent.status}
+                />
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <h3 className="panel-title" style={{ margin: 0 }}>
+                      {formatRoleName(inspectedAgent.agent)}
+                    </h3>
+                    <span
+                      className={`pill mono ${
+                        inspectedAgent.status === "working"
+                          ? "pill-green"
+                          : inspectedAgent.status === "waiting"
+                            ? "pill-amber"
+                            : inspectedAgent.status === "blocked"
+                              ? "pill-rose"
+                              : ""
+                      }`}
+                    >
+                      {inspectedAgent.status}
+                    </span>
+                  </div>
+                  <span className="panel-sub">
+                    {(ROLE_ACCENT[inspectedAgent.agent.toLowerCase()] || ROLE_ACCENT.builder).sub}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ fontSize: 11, padding: "4px 8px" }}
+                onClick={() => onSelectAgent(inspectedAgent)}
+              >
+                Full Drawer <ArrowRight size={12} />
+              </button>
+            </div>
 
-          <div className="org-branch-col">
-            {renderOrb("product-manager", "Product Manager")}
-            <div className={`org-stem ${anyWorking ? "lit" : ""}`}>
-              <span className="flow-beam" />
-            </div>
-            <div className="org-sub-pair">
-              {renderOrb("market-analyst", "Market Analyst")}
-              {renderOrb("sales-marketing", "Sales & Mktg")}
-            </div>
+            {inspectorTab === "details" && (
+              <>
+                <div className="inspector-task-box">
+                  <div className="mono" style={{ fontSize: 10.5, color: "var(--text-dim)", marginBottom: 4 }}>
+                    CURRENT / LATEST ACTIVITY
+                  </div>
+                  <div style={{ fontSize: 12.5, fontWeight: 500 }}>
+                    {inspectedAgent.current_task ||
+                      roleEvents[0]?.summary ||
+                      "Standing by for next task dispatch."}
+                  </div>
+                  <div className="inspector-progress-track">
+                    <div
+                      className="inspector-progress-fill"
+                      style={{
+                        width: `${
+                          inspectedAgent.first_pass_pct !== null &&
+                          inspectedAgent.first_pass_pct !== undefined
+                            ? inspectedAgent.first_pass_pct
+                            : inspectedAgent.events > 0
+                              ? 100
+                              : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="inspector-kv-list">
+                  <div className="inspector-kv">
+                    <span className="inspector-kv-k">
+                      <Cpu size={13} /> Models
+                    </span>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, justifyContent: "flex-end" }}>
+                      {inspectedAgent.models?.length ? (
+                        inspectedAgent.models.map((m) => (
+                          <ModelBadge key={m.model} model={m.model} />
+                        ))
+                      ) : (
+                        <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          unrecorded
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="inspector-kv">
+                    <span className="inspector-kv-k">
+                      <Layers size={13} /> Tasks
+                    </span>
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      Done {inspectedAgent.tasks_done ?? inspectedAgent.completed_week ?? inspectedAgent.done_count ?? 0} · Pend {inspectedAgent.pending_count ?? 0}
+                    </span>
+                  </div>
+                  <div className="inspector-kv">
+                    <span className="inspector-kv-k">
+                      <AlertTriangle size={13} /> Mistakes
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 12,
+                        color: inspectedAgent.mistakes > 0 ? "var(--rose)" : "var(--text-dim)",
+                        fontWeight: inspectedAgent.mistakes > 0 ? 700 : 400,
+                      }}
+                    >
+                      {inspectedAgent.mistakes}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11,
+                      color: "var(--text-dim)",
+                      marginBottom: 6,
+                      display: "flex",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <span>EXECUTION HISTORY</span>
+                    <span>{roleEvents.length} recent</span>
+                  </div>
+                  <div className="inspector-history">
+                    {roleEvents.length === 0 ? (
+                      <div className="list-row" style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                        No events recorded for this role yet.
+                      </div>
+                    ) : (
+                      roleEvents.slice(0, 4).map((ev) => (
+                        <div key={ev.event_id} className="inspector-history-row">
+                          <span className="flow-status-dot working" />
+                          <span className="inspector-history-text">
+                            {ev.summary || ev.event_type}
+                          </span>
+                          <span className="mono" style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                            {(ev.ts || "").slice(11, 16) || "—"}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {inspectorTab === "logs" && (
+              <div className="inspector-history" style={{ maxHeight: 340, overflowY: "auto" }}>
+                {roleEvents.length === 0 ? (
+                  <div className="list-row" style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                    No execution logs recorded for this agent.
+                  </div>
+                ) : (
+                  roleEvents.map((ev) => (
+                    <div key={ev.event_id} className="inspector-log-item">
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
+                        <span className="pill mono">{ev.event_type}</span>
+                        <span className="mono" style={{ color: "var(--text-dim)" }}>
+                          {(ev.ts || "").replace("T", " ").slice(0, 19)}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, marginTop: 4 }}>
+                        {ev.summary || ev.task_id || "—"}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {inspectorTab === "metrics" && (
+              <div className="inspector-kv-list">
+                <div className="inspector-kv">
+                  <span className="inspector-kv-k">
+                    <Activity size={13} /> Total Events
+                  </span>
+                  <span className="mono">{inspectedAgent.events}</span>
+                </div>
+                <div className="inspector-kv">
+                  <span className="inspector-kv-k">First-Pass Approval</span>
+                  <span className="mono">
+                    {inspectedAgent.first_pass_pct !== null &&
+                    inspectedAgent.first_pass_pct !== undefined
+                      ? `${inspectedAgent.first_pass_pct}%`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="inspector-kv">
+                  <span className="inspector-kv-k">Completed / Pending</span>
+                  <span className="mono">
+                    {inspectedAgent.tasks_done ?? inspectedAgent.completed_week ?? inspectedAgent.done_count ?? 0} / {inspectedAgent.pending_count ?? 0}
+                  </span>
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <div className="mono" style={{ fontSize: 10.5, color: "var(--text-dim)", marginBottom: 6 }}>
+                    MODEL BREAKDOWN
+                  </div>
+                  {(inspectedAgent.models || []).map((m) => (
+                    <div key={m.model} className="inspector-kv" style={{ padding: "5px 0" }}>
+                      <ModelBadge model={m.model} />
+                      <span className="mono" style={{ fontSize: 11 }}>
+                        {m.events} ev · {m.mistakes} err
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-
-        <div className="org-stem lit"><span className="flow-beam" /></div>
-        <div className="org-branch-bar" />
-
-        {/* Level 4: Execution, Ops & Quality Specialists under Eng Manager */}
-        <div className="org-exec-row">
-          {EXEC_TEAM.map((role) => renderOrb(role, formatRoleName(role)))}
-        </div>
-      </div>
-    </section>
+        )}
+      </aside>
+    </div>
   );
 };
 
 export const AnalyticsBento: React.FC<{
   scorecard: ScorecardAgent[];
   mistakes: MistakeItem[];
+  events: EventItem[];
   overview: OverviewData | null;
   onSelectAgent: (ag: ScorecardAgent) => void;
-}> = ({ scorecard, mistakes, overview, onSelectAgent }) => {
+}> = ({ scorecard, mistakes, events, overview, onSelectAgent }) => {
   const maxEvents = useMemo(
     () => Math.max(1, ...scorecard.map((s) => s.events || 0)),
     [scorecard]
@@ -262,31 +550,90 @@ export const AnalyticsBento: React.FC<{
     return Array.from(map.entries()).sort((a, b) => b[1].events - a[1].events);
   }, [scorecard]);
 
-  const maxModelEv = useMemo(
-    () => Math.max(1, ...modelStats.map(([, v]) => v.events)),
+  const totalModelEv = useMemo(
+    () => Math.max(1, modelStats.reduce((sum, [, v]) => sum + v.events, 0)),
     [modelStats]
   );
 
-  const mistakeCats = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const m of mistakes) {
-      map.set(m.category, (map.get(m.category) || 0) + 1);
-    }
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [mistakes]);
+  // Build SVG Donut segments
+  const donutSegments = useMemo(() => {
+    const r = 42;
+    const c = 2 * Math.PI * r;
+    const palette = ["#15803D", "#D97706", "#2563EB", "#94A3B8"];
+    let offset = 0;
+    return modelStats.slice(0, 4).map(([name, st], idx) => {
+      const frac = st.events / totalModelEv;
+      const len = frac * c;
+      const seg = {
+        name,
+        events: st.events,
+        pct: Math.round(frac * 100),
+        color: name.toLowerCase().includes("claude") || name.toLowerCase().includes("opus")
+          ? "#15803D"
+          : name.toLowerCase().includes("gemini")
+            ? "#2563EB"
+            : name.toLowerCase().includes("gpt")
+              ? "#D97706"
+              : palette[idx % palette.length],
+        dasharray: `${len} ${c - len}`,
+        dashoffset: -offset,
+      };
+      offset += len;
+      return seg;
+    });
+  }, [modelStats, totalModelEv]);
 
-  const maxCat = useMemo(
-    () => Math.max(1, ...mistakeCats.map(([, c]) => c)),
-    [mistakeCats]
+  // Build daily Mistakes & Guardrail Blocks trend points from real timestamps
+  const trendData = useMemo(() => {
+    const byDay = new Map<string, { mistakes: number; blocks: number }>();
+    for (const m of mistakes) {
+      const d = (m.ts || "").slice(0, 10);
+      if (!d) continue;
+      const cur = byDay.get(d) || { mistakes: 0, blocks: 0 };
+      cur.mistakes += 1;
+      byDay.set(d, cur);
+    }
+    for (const e of events) {
+      if (e.event_type === "guardrail_blocked") {
+        const d = (e.ts || "").slice(0, 10);
+        if (!d) continue;
+        const cur = byDay.get(d) || { mistakes: 0, blocks: 0 };
+        cur.blocks += 1;
+        byDay.set(d, cur);
+      }
+    }
+    return Array.from(byDay.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-7);
+  }, [mistakes, events]);
+
+  const maxTrendY = useMemo(
+    () => Math.max(1, ...trendData.map(([, v]) => Math.max(v.mistakes, v.blocks))),
+    [trendData]
   );
 
   const kpis = overview?.overview;
   const blocks = kpis?.guardrail_blocks ?? 0;
   const overrides = kpis?.enforcement_overrides ?? overview?.owner_activity?.total ?? 0;
-  const maxGuard = Math.max(1, blocks, overrides);
+
+  const toPolyline = (vals: number[], w: number, h: number, pad: number) => {
+    if (vals.length === 0) return "";
+    if (vals.length === 1) {
+      const y = h - pad - (vals[0] / maxTrendY) * (h - pad * 2);
+      return `${pad},${y} ${w - pad},${y}`;
+    }
+    return vals
+      .map((v, i) => {
+        const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+        const y = h - pad - (v / maxTrendY) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  };
 
   return (
     <div className="charts-bento">
+      {/* 1. Activity & Errors per Agent */}
       <section className="panel">
         <div className="panel-header">
           <div>
@@ -295,7 +642,7 @@ export const AnalyticsBento: React.FC<{
           </div>
         </div>
         <div className="bar-chart-list">
-          {scorecard.slice(0, 7).map((ag) => {
+          {scorecard.slice(0, 6).map((ag) => {
             const evPct = Math.round(((ag.events || 0) / maxEvents) * 100);
             const errPct = Math.min(100, Math.round(((ag.mistakes || 0) / maxEvents) * 100));
             return (
@@ -321,75 +668,128 @@ export const AnalyticsBento: React.FC<{
         </div>
       </section>
 
+      {/* 2. Model Distribution (SVG Donut) */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">Model Distribution</h2>
-            <p className="panel-sub">Runs &amp; errors across providers</p>
+            <p className="panel-sub">Share of recorded runs across models</p>
           </div>
         </div>
-        <div className="bar-chart-list">
-          {modelStats.length === 0 ? (
-            <div className="list-row" style={{ color: "var(--text-dim)" }}>
-              No model runs recorded yet.
+        {donutSegments.length === 0 ? (
+          <div className="list-row" style={{ color: "var(--text-dim)" }}>
+            No model runs recorded yet.
+          </div>
+        ) : (
+          <div className="donut-wrap">
+            <div className="donut-svg-box">
+              <svg width="112" height="112" viewBox="0 0 112 112">
+                <circle
+                  cx="56"
+                  cy="56"
+                  r="42"
+                  fill="none"
+                  stroke="var(--surface-2)"
+                  strokeWidth="14"
+                />
+                {donutSegments.map((seg) => (
+                  <circle
+                    key={seg.name}
+                    cx="56"
+                    cy="56"
+                    r="42"
+                    fill="none"
+                    stroke={seg.color}
+                    strokeWidth="14"
+                    strokeDasharray={seg.dasharray}
+                    strokeDashoffset={seg.dashoffset}
+                    transform="rotate(-90 56 56)"
+                  />
+                ))}
+              </svg>
+              <div className="donut-center mono">
+                <strong>{donutSegments[0]?.pct ?? 0}%</strong>
+                <span>{totalModelEv} ev</span>
+              </div>
             </div>
-          ) : (
-            modelStats.map(([name, st]) => (
-              <div key={name} className="bar-row-static">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                  <ModelBadge model={name} />
-                  <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                    {st.events} ev · {st.mistakes} err
+            <div className="donut-legend">
+              {donutSegments.map((seg) => (
+                <div key={seg.name} className="donut-legend-row">
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 999,
+                        background: seg.color,
+                        display: "inline-block",
+                      }}
+                    />
+                    <span className="mono" style={{ fontSize: 11.5 }}>{seg.name}</span>
+                  </span>
+                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
+                    {seg.pct}%
                   </span>
                 </div>
-                <div className="bar-track">
-                  <div
-                    className={
-                      name.toLowerCase().includes("gemini")
-                        ? "bar-fill-info"
-                        : name.toLowerCase().includes("claude") || name.toLowerCase().includes("opus")
-                          ? "bar-fill-warn"
-                          : "bar-fill-muted"
-                    }
-                    style={{ width: `${Math.round((st.events / maxModelEv) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
+      {/* 3. Mistakes & Guardrails Trend */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">Mistakes &amp; Guardrails</h2>
-            <p className="panel-sub">Categories &amp; enforcement balance</p>
+            <p className="panel-sub">
+              {mistakes.length} mistakes · {blocks} blocks · {overrides} overrides
+            </p>
           </div>
         </div>
-        <div className="bar-chart-list">
-          {mistakeCats.slice(0, 4).map(([cat, cnt]) => (
-            <div key={cat} className="bar-row-static">
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
-                <span className="mono">{cat}</span>
-                <span className="mono" style={{ color: "var(--rose)" }}>{cnt}</span>
-              </div>
-              <div className="bar-track">
-                <div className="bar-fill-danger" style={{ width: `${Math.round((cnt / maxCat) * 100)}%` }} />
-              </div>
-            </div>
-          ))}
-          <div className="bar-row-static" style={{ marginTop: 6 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
-              <span className="mono">Guardrail Blocks vs Owner Actions</span>
-              <span className="mono">{blocks} / {overrides}</span>
-            </div>
-            <div className="bar-track" style={{ display: "flex", gap: 3 }}>
-              <div className="bar-fill-danger" style={{ width: `${Math.round((blocks / maxGuard) * 50)}%` }} />
-              <div className="bar-fill-warn" style={{ width: `${Math.round((overrides / maxGuard) * 50)}%` }} />
+        {trendData.length === 0 ? (
+          <div className="list-row" style={{ color: "var(--text-dim)" }}>
+            No dated mistake or guardrail events yet.
+          </div>
+        ) : (
+          <div>
+            <svg width="100%" height="118" viewBox="0 0 320 118" style={{ overflow: "visible" }}>
+              <line x1="16" y1="20" x2="304" y2="20" stroke="var(--border)" strokeDasharray="3 3" />
+              <line x1="16" y1="58" x2="304" y2="58" stroke="var(--border)" strokeDasharray="3 3" />
+              <line x1="16" y1="96" x2="304" y2="96" stroke="var(--border)" />
+              <polyline
+                fill="none"
+                stroke="#D97706"
+                strokeWidth="2.2"
+                points={toPolyline(
+                  trendData.map(([, v]) => v.blocks),
+                  320,
+                  112,
+                  16
+                )}
+              />
+              <polyline
+                fill="none"
+                stroke="#DC2626"
+                strokeWidth="2.2"
+                points={toPolyline(
+                  trendData.map(([, v]) => v.mistakes),
+                  320,
+                  112,
+                  16
+                )}
+              />
+            </svg>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }} className="mono">
+              <span style={{ color: "var(--text-dim)" }}>{trendData[0]?.[0]}</span>
+              <span style={{ display: "inline-flex", gap: 10 }}>
+                <span style={{ color: "#DC2626" }}>● Mistakes</span>
+                <span style={{ color: "#D97706" }}>● Guardrails</span>
+              </span>
+              <span style={{ color: "var(--text-dim)" }}>{trendData[trendData.length - 1]?.[0]}</span>
             </div>
           </div>
-        </div>
+        )}
       </section>
     </div>
   );
