@@ -328,7 +328,7 @@ export function App() {
         </div>
       </aside>
 
-      <main className={`main-wrap ${page === "tasks" || page === "activity" ? "fixed-board" : ""}`}>
+      <main className="main-wrap">
         <header className="topbar">
           <div className="topbar-left">
             <button
@@ -387,7 +387,13 @@ export function App() {
 
         {/* OVERVIEW PAGE */}
         {page === "overview" && (
-          <>
+          <div className="page-body">
+            <div className="page-head">
+              <div>
+                <h1 className="page-head-title">Executive Overview</h1>
+                <p className="page-head-sub">Live team health, pending decisions, and CEO inbox queue</p>
+              </div>
+            </div>
             <section className="kpi-grid">
               <div className="kpi-card">
                 <span className="kpi-label mono">TASKS DONE</span>
@@ -582,12 +588,18 @@ export function App() {
                 </div>
               </section>
             </div>
-          </>
+          </div>
         )}
 
         {/* AGENTS PAGE */}
         {page === "agents" && (
-          <>
+          <div className="page-body">
+            <div className="page-head">
+              <div>
+                <h1 className="page-head-title">Agents &amp; Runtime</h1>
+                <p className="page-head-sub">Role avatars, model usage, coaching notes, and system exclusions</p>
+              </div>
+            </div>
             <section className="panel">
               <div className="panel-header">
                 <div>
@@ -624,12 +636,19 @@ export function App() {
                 </span>
               </div>
             </section>
-          </>
+          </div>
         )}
 
         {/* TASKS & INBOX KANBAN PAGE */}
         {page === "tasks" && (
-          <section className="kanban-grid">
+          <div className="page-body fixed">
+            <div className="page-head">
+              <div>
+                <h1 className="page-head-title">Tasks &amp; CEO Inbox</h1>
+                <p className="page-head-sub">Queued requirements, active work, and GitHub PRs awaiting your decision</p>
+              </div>
+            </div>
+            <section className="kanban-grid">
             <div className="kanban-col">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <strong>CEO Inbox</strong>
@@ -735,11 +754,19 @@ export function App() {
               )}
             </div>
           </section>
+          </div>
         )}
 
         {/* QUALITY & AUDITS PAGE */}
         {page === "quality" && (
-          <div className="split-2">
+          <div className="page-body">
+            <div className="page-head">
+              <div>
+                <h1 className="page-head-title">Quality &amp; Audits</h1>
+                <p className="page-head-sub">Mistake categories, guardrail blocks vs owner overrides, and CTO reviews</p>
+              </div>
+            </div>
+            <div className="split-2">
             <section className="panel">
               <div className="panel-header">
                 <h2 className="panel-title">Mistakes by Category ({mistakes.length})</h2>
@@ -777,11 +804,13 @@ export function App() {
               </div>
             </section>
           </div>
+          </div>
         )}
 
         {/* ACTIVITY LOG PAGE */}
         {page === "activity" && (
-          <section className="panel activity-panel">
+          <div className="page-body fixed">
+            <section className="panel activity-panel">
             <div className="panel-header">
               <div>
                 <h2 className="panel-title">Activity &amp; Owner Audit Log</h2>
@@ -927,20 +956,22 @@ export function App() {
               </div>
             </div>
           </section>
+          </div>
         )}
 
         {/* PROJECTS PAGE */}
         {page === "projects" && (
-          <section className="panel">
-            <div className="panel-header">
+          <div className="page-body">
+            <div className="page-head">
               <div>
-                <h2 className="panel-title">Connected Projects ({projects.length})</h2>
-                <p className="panel-sub">GitHub sync status, setup profile &amp; workspace onboarding</p>
+                <h1 className="page-head-title">Connected Projects ({projects.length})</h1>
+                <p className="page-head-sub">GitHub sync status, setup profile &amp; workspace onboarding</p>
               </div>
               <button type="button" className="btn btn-primary" onClick={() => setWsOpen(true)}>
                 <FolderGit2 size={14} /> Manage GitHub Sync
               </button>
             </div>
+            <section className="panel">
             <div className="agent-grid">
               {projects.map((p) => (
                 <div key={p.repo_id} className="agent-card" style={{ cursor: "default" }}>
@@ -963,6 +994,7 @@ export function App() {
               ))}
             </div>
           </section>
+          </div>
         )}
       </main>
 
