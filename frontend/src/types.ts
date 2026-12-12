@@ -71,12 +71,20 @@ export interface EventItem {
 
 export interface MistakeItem {
   id?: string;
+  mistake_id?: string;
   ts?: string;
+  repo?: string;
   agent: string;
+  model?: string;
+  runtime?: string;
   category: string;
   severity?: string;
   task_id?: string;
-  summary: string;
+  description?: string;
+  summary?: string;
+  caught_by?: string;
+  check_added?: string;
+  files?: string[];
 }
 
 export interface NeedsAttentionItem {

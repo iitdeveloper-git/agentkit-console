@@ -4,6 +4,7 @@ import { apiGet, apiPost } from "../api";
 import {
   EventItem,
   GitHubStatus,
+  MistakeItem,
   ProjectInfo,
   ScorecardAgent,
   TaskItem,
@@ -13,16 +14,28 @@ import { formatRoleName, ModelBadge, RoleAvatar } from "./Avatars";
 
 export const AgentDrawer: React.FC<{
   agent: ScorecardAgent | null;
+  repoFilter?: string;
   onClose: () => void;
-}> = ({ agent, onClose }) => {
+}> = ({ agent, repoFilter, onClose }) => {
   const [events, setEvents] = useState<EventItem[]>([]);
+  const [mistakes, setMistakes] = useState<MistakeItem[]>([]);
+  const [coachingText, setCoachingText] = useState("");
 
   useEffect(() => {
     if (!agent) return;
-    apiGet<{ events: EventItem[] }>(`/api/events?role=${encodeURIComponent(agent.agent)}&limit=20`)
+    const rq = repoFilter ? `&repo=${encodeURIComponent(repoFilter)}` : "";
+    apiGet<{ events: EventItem[] }>(`/api/events?role=${encodeURIComponent(agent.agent)}&limit=20${rq}`)
       .then((d) => setEvents(d.events || []))
       .catch(() => setEvents([]));
-  }, [agent]);
+    apiGet<{ mistakes: MistakeItem[] }>(`/api/mistakes?role=${encodeURIComponent(agent.agent)}${rq}`)
+      .then((d) => setMistakes(d.mistakes || []))
+      .catch(() => setMistakes([]));
+    apiGet<{ content: string }>(
+      `/api/coaching?repo=${encodeURIComponent(repoFilter || "sendrin")}&role=${encodeURIComponent(agent.agent)}`
+    )
+      .then((d) => setCoachingText(d.content || ""))
+      .catch(() => setCoachingText(""));
+  }, [agent, repoFilter]);
 
   if (!agent) return null;
 
@@ -46,7 +59,7 @@ export const AgentDrawer: React.FC<{
           </button>
         </div>
 
-        {agent.coaching_note && (
+        {(agent.coaching_note || coachingText) && (
           <div
             style={{
               background: "var(--am-bg)",
@@ -58,9 +71,51 @@ export const AgentDrawer: React.FC<{
             <div className="mono" style={{ fontSize: 10, fontWeight: 600, color: "var(--secondary)" }}>
               CTO COACHING NOTE
             </div>
-            <div style={{ fontSize: 12, marginTop: 4 }}>{agent.coaching_note}</div>
+            <pre style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", fontFamily: "inherit", margin: "4px 0 0" }}>
+              {coachingText || agent.coaching_note}
+            </pre>
           </div>
         )}
+
+        <div>
+          <span className="field-label mono">MISTAKES ({mistakes.length})</span>
+          <div className="list-stack">
+            {mistakes.length === 0 ? (
+              <div className="list-row" style={{ color: "var(--text-dim)" }}>
+                No mistakes recorded for this role.
+              </div>
+            ) : (
+              mistakes.map((m, idx) => (
+                <div
+                  key={m.mistake_id || m.id || idx}
+                  className="list-row"
+                  style={{ flexDirection: "column", alignItems: "flex-start", background: "var(--ro-bg)", borderColor: "var(--ro-brd)" }}
+                >
+                  <div style={{ display: "flex", gap: 6, width: "100%", justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <span className="pill pill-rose mono">{m.category}</span>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      {m.severity && <span className="pill pill-amber mono">{m.severity}</span>}
+                      {m.caught_by && <span className="pill mono">caught: {m.caught_by}</span>}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 12, marginTop: 6 }}>
+                    {m.description || m.summary || "—"}
+                  </div>
+                  {m.check_added && (
+                    <div style={{ fontSize: 11, color: "var(--accent)", marginTop: 4 }}>
+                      <strong>Check added:</strong> {m.check_added}
+                    </div>
+                  )}
+                  {m.files && m.files.length > 0 && (
+                    <div className="mono" style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 4 }}>
+                      {m.files.join(", ")}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
 
         <div>
           <span className="field-label mono">MODELS USED</span>

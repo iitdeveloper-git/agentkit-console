@@ -84,6 +84,11 @@ export function App() {
   const [eventPageSize, setEventPageSize] = useState(25);
   const [donePage, setDonePage] = useState(1);
   const donePageSize = 8;
+  const [mistakeCatFilter, setMistakeCatFilter] = useState("all");
+  const [noteType, setNoteType] = useState<"coaching" | "tech-review" | "discussion">("coaching");
+  const [noteKey, setNoteKey] = useState("builder");
+  const [noteContent, setNoteContent] = useState("");
+  const [noteError, setNoteError] = useState("");
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -204,6 +209,41 @@ export function App() {
     }
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [mistakes]);
+
+  const filteredMistakes = useMemo(() => {
+    if (mistakeCatFilter === "all") return mistakes;
+    return mistakes.filter((m) => m.category === mistakeCatFilter);
+  }, [mistakes, mistakeCatFilter]);
+
+  const loadNote = useCallback(async () => {
+    const repo = selectedRepo || projects[0]?.repo_id || "sendrin";
+    setNoteError("");
+    try {
+      if (noteType === "coaching") {
+        const res = await apiGet<{ content: string }>(
+          `/api/coaching?repo=${encodeURIComponent(repo)}&role=${encodeURIComponent(noteKey)}`
+        );
+        setNoteContent(res.content || "No coaching note recorded for this role.");
+      } else if (noteType === "tech-review") {
+        const res = await apiGet<{ content: string }>(
+          `/api/tech-review?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(noteKey)}`
+        );
+        setNoteContent(res.content || "Empty tech review.");
+      } else {
+        const res = await apiGet<{ content: string }>(
+          `/api/discussion?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(noteKey)}`
+        );
+        setNoteContent(res.content || "Empty discussion.");
+      }
+    } catch (e) {
+      setNoteContent("");
+      setNoteError(e instanceof Error ? e.message : "Not found");
+    }
+  }, [noteType, noteKey, selectedRepo, projects]);
+
+  useEffect(() => {
+    if (page === "quality") loadNote();
+  }, [page, loadNote]);
 
   const waitingTasks = tasks.filter(
     (t) => t.status === "waiting-owner" || t.status === "review"
@@ -762,48 +802,154 @@ export function App() {
           <div className="page-body">
             <div className="page-head">
               <div>
-                <h1 className="page-head-title">Quality &amp; Audits</h1>
-                <p className="page-head-sub">Mistake categories, guardrail blocks vs owner overrides, and CTO reviews</p>
+                <h1 className="page-head-title">Quality, Mistakes &amp; CTO Insights</h1>
+                <p className="page-head-sub">
+                  Individual mistake ledger, guardrail blocks, CTO coaching notes, tech reviews &amp; discussions
+                </p>
               </div>
             </div>
+
             <div className="split-2">
-            <section className="panel">
-              <div className="panel-header">
-                <h2 className="panel-title">Mistakes by Category ({mistakes.length})</h2>
-              </div>
-              <div className="list-stack">
-                {mistakeCategories.length === 0 ? (
+              <section className="panel">
+                <div className="panel-header">
+                  <h2 className="panel-title">Mistakes by Category ({mistakes.length})</h2>
+                  {mistakeCatFilter !== "all" && (
+                    <button type="button" className="btn" onClick={() => setMistakeCatFilter("all")}>
+                      Show All
+                    </button>
+                  )}
+                </div>
+                <div className="list-stack">
+                  {mistakeCategories.length === 0 ? (
+                    <div className="list-row" style={{ color: "var(--text-dim)" }}>
+                      No mistakes recorded yet.
+                    </div>
+                  ) : (
+                    mistakeCategories.map(([cat, count]) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className="list-row"
+                        style={{
+                          cursor: "pointer",
+                          width: "100%",
+                          textAlign: "left",
+                          borderColor: mistakeCatFilter === cat ? "var(--rose)" : undefined,
+                        }}
+                        onClick={() => setMistakeCatFilter((c) => (c === cat ? "all" : cat))}
+                      >
+                        <span className="mono">{cat}</span>
+                        <span className="pill pill-rose mono">{count}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <h2 className="panel-title">CTO Coaching, Tech Reviews &amp; Discussions</h2>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+                  <select
+                    className="select-ctrl"
+                    value={noteType}
+                    onChange={(e) => {
+                      const v = e.target.value as "coaching" | "tech-review" | "discussion";
+                      setNoteType(v);
+                      setNoteKey(v === "coaching" ? "builder" : v === "tech-review" ? "2026-12-11" : "latest");
+                    }}
+                  >
+                    <option value="coaching">Coaching Note</option>
+                    <option value="tech-review">CTO Tech Review</option>
+                    <option value="discussion">Agent Discussion</option>
+                  </select>
+                  <input
+                    className="input-ctrl"
+                    style={{ flex: 1, minWidth: 160, height: 34, padding: "0 10px" }}
+                    placeholder={noteType === "coaching" ? "role (e.g. builder)" : "file name (e.g. 2026-12-11)"}
+                    value={noteKey}
+                    onChange={(e) => setNoteKey(e.target.value)}
+                  />
+                  <button type="button" className="btn btn-primary" onClick={loadNote}>
+                    Load
+                  </button>
+                </div>
+                {noteError ? (
                   <div className="list-row" style={{ color: "var(--text-dim)" }}>
-                    No mistakes recorded yet.
+                    {noteError} (local markdown notes are available when running in local workspace mode).
                   </div>
                 ) : (
-                  mistakeCategories.map(([cat, count]) => (
-                    <div key={cat} className="list-row">
-                      <span className="mono">{cat}</span>
-                      <span className="pill pill-rose mono">{count}</span>
+                  <pre
+                    style={{
+                      background: "var(--bg)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      padding: 12,
+                      fontSize: 12,
+                      whiteSpace: "pre-wrap",
+                      maxHeight: 220,
+                      overflowY: "auto",
+                      margin: 0,
+                    }}
+                  >
+                    {noteContent}
+                  </pre>
+                )}
+              </section>
+            </div>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Individual Mistake Details ({filteredMistakes.length})</h2>
+                  <p className="panel-sub">Root cause, caught_by, check added, and affected files</p>
+                </div>
+              </div>
+              <div className="list-stack">
+                {filteredMistakes.length === 0 ? (
+                  <div className="list-row" style={{ color: "var(--text-dim)" }}>
+                    No mistakes match the selected category.
+                  </div>
+                ) : (
+                  filteredMistakes.map((m, idx) => (
+                    <div
+                      key={m.mistake_id || m.id || idx}
+                      className="list-row"
+                      style={{ flexDirection: "column", alignItems: "flex-start", gap: 6 }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", width: "100%", flexWrap: "wrap", gap: 8 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <RoleAvatar role={m.agent} size="sm" />
+                          <strong>{formatRoleName(m.agent)}</strong>
+                          {m.model && <ModelBadge model={m.model} />}
+                          <span className="pill pill-rose mono">{m.category}</span>
+                          {m.severity && <span className="pill pill-amber mono">{m.severity}</span>}
+                        </div>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          {m.caught_by && <span className="pill mono">caught: {m.caught_by}</span>}
+                          {m.task_id && <span className="pill mono">{m.task_id}</span>}
+                          <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                            {m.ts?.slice(0, 16).replace("T", " ") || ""}
+                          </span>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 13 }}>{m.description || m.summary || "—"}</div>
+                      {m.check_added && (
+                        <div style={{ fontSize: 12, color: "var(--accent)" }}>
+                          <strong>Check added:</strong> {m.check_added}
+                        </div>
+                      )}
+                      {m.files && m.files.length > 0 && (
+                        <div className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          Files: {m.files.join(", ")}
+                        </div>
+                      )}
                     </div>
                   ))
                 )}
               </div>
             </section>
-
-            <section className="panel">
-              <div className="panel-header">
-                <h2 className="panel-title">CTO Tech Review &amp; Guardrails</h2>
-              </div>
-              <div className="list-stack">
-                {(overview?.charts?.guardrail_breakdown || []).map((g) => (
-                  <div key={g.rule} className="list-row">
-                    <span className="mono">{g.rule}</span>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <span className="pill pill-rose mono">{g.blocks} blk</span>
-                      <span className="pill pill-amber mono">{g.overrides} ovr</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
           </div>
         )}
 
@@ -998,7 +1144,7 @@ export function App() {
         )}
       </main>
 
-      <AgentDrawer agent={selectedAgent} onClose={() => setSelectedAgent(null)} />
+      <AgentDrawer agent={selectedAgent} repoFilter={selectedRepo} onClose={() => setSelectedAgent(null)} />
       <TaskDrawer task={selectedTask} onClose={() => setSelectedTask(null)} />
       <CeoRequestModal
         open={ceoModalOpen}
