@@ -262,6 +262,58 @@ export function App() {
           })}
         </nav>
 
+        <div className="sidebar-utils">
+          <button
+            type="button"
+            className="nav-btn"
+            onClick={() => {
+              setTokensOpen(true);
+              setSidebarOpen(false);
+            }}
+          >
+            <span className="nav-btn-left">
+              <KeyRound size={15} />
+              <span>Ingest Tokens</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="nav-btn"
+            onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+          >
+            <span className="nav-btn-left">
+              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+              <span>{theme === "light" ? "Dark Theme" : "Light Theme"}</span>
+            </span>
+          </button>
+
+          {me?.authenticated && (
+            <div className="sidebar-user-row">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {me.user?.name || me.user?.email || "Owner"}
+                </div>
+                <div className="mono" style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                  {me.active_org?.role || "admin"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 28, padding: "0 8px" }}
+                title="Logout"
+                onClick={async () => {
+                  await apiPost("/auth/logout");
+                  window.location.reload();
+                }}
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="sidebar-footer">
           <div className="sidebar-footer-title">● GitHub Approvals Active</div>
           <div className="sidebar-footer-sub">Read-only enforcement</div>
@@ -288,9 +340,6 @@ export function App() {
               </span>
               <span className="pill mono">⌘K</span>
             </button>
-          </div>
-
-          <div className="topbar-actions">
             <select
               className="select-ctrl"
               value={selectedRepo}
@@ -303,7 +352,9 @@ export function App() {
                 </option>
               ))}
             </select>
+          </div>
 
+          <div className="topbar-actions">
             <button
               type="button"
               className={`btn ${live ? "pill-green" : ""}`}
@@ -312,35 +363,9 @@ export function App() {
               ● {live ? "Live 15s" : "Paused"}
             </button>
 
-            <button type="button" className="btn" onClick={() => setTokensOpen(true)}>
-              <KeyRound size={13} /> Tokens
-            </button>
-
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              title="Toggle Light / Dark"
-            >
-              {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
-            </button>
-
             <button type="button" className="btn" onClick={refreshAll} title="Refresh">
               <RefreshCw size={14} />
             </button>
-
-            {me?.authenticated && (
-              <button
-                type="button"
-                className="btn"
-                onClick={async () => {
-                  await apiPost("/auth/logout");
-                  window.location.reload();
-                }}
-              >
-                <LogOut size={13} /> Logout
-              </button>
-            )}
 
             <button
               type="button"
