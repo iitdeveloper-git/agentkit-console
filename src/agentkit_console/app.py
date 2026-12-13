@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,14 @@ def create_app(
     active_store = store if store is not None else (ConsoleStore(db_url) if db_url else None)
     iam = iam_config if iam_config is not None else IAMConfig.from_env()
     gh_cfg = github_config if github_config is not None else GitHubAppConfig.from_env()
+    if active_store is not None:
+        if not iam.enabled and os.environ.get("AGENTKIT_ALLOW_NO_AUTH") != "1":
+            raise RuntimeError(
+                "Server mode requires IAM (set IAM_ISSUER and IAM_CLIENT_ID); "
+                "refusing to start unauthenticated. AGENTKIT_ALLOW_NO_AUTH=1 overrides for local dev only."
+            )
+        if iam.enabled and iam_config is None and not os.environ.get("SESSION_SECRET"):
+            raise RuntimeError("Server mode requires an explicit SESSION_SECRET (a random one would log everyone out on restart).")
     limiter = rate_limiter if rate_limiter is not None else SlidingWindowRateLimiter()
     repo_configs: list[RepoConfig] = [] if active_store is not None else resolve_repo_configs(repo_paths or [])
 
@@ -88,6 +97,16 @@ def create_app(
         lifespan=_lifespan,
     )
     oauth_states: dict[str, float] = {}
+    app.state.oauth_states = oauth_states
+    oauth_state_ttl = 600.0
+    oauth_state_max = 1000
+
+    def _prune_oauth_states() -> None:
+        cutoff = time.time() - oauth_state_ttl
+        for key in [k for k, ts in oauth_states.items() if ts < cutoff]:
+            oauth_states.pop(key, None)
+        while len(oauth_states) >= oauth_state_max:
+            oauth_states.pop(next(iter(oauth_states)), None)
 
     def _bearer_token(request: Request) -> str:
         auth = request.headers.get("authorization", "")
@@ -200,15 +219,16 @@ def create_app(
     def auth_login():
         if not iam.enabled:
             return RedirectResponse(url="/", status_code=302)
+        _prune_oauth_states()
         state = secrets.token_urlsafe(24)
-        oauth_states[state] = 1.0
+        oauth_states[state] = time.time()
         return RedirectResponse(url=build_authorize_url(iam, state), status_code=302)
 
     @app.get("/auth/callback")
     def auth_callback(code: str = Query(...), state: str = Query(...)):
-        if not iam.enabled or state not in oauth_states:
+        issued = oauth_states.pop(state, None) if iam.enabled else None
+        if issued is None or time.time() - issued > oauth_state_ttl:
             raise HTTPException(status_code=400, detail="Invalid OAuth state")
-        oauth_states.pop(state, None)
         user = exchange_code_for_user(iam, code)
         resp = RedirectResponse(url="/", status_code=302)
         resp.set_cookie(COOKIE_NAME, sign_session(user, iam.session_secret), httponly=True, samesite="lax", secure=True)
