@@ -184,12 +184,8 @@ def create_app(
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         if active_store is not None:
-            return {
-                "status": "ok",
-                "mode": "read-only-server-postgres" if active_store.is_postgres else "read-only-server-sqlite",
-                "iam_enabled": iam.enabled,
-                "repos": active_store.list_projects(),
-            }
+            # Public (container healthcheck): never expose projects, orgs or owners here.
+            return {"status": "ok"}
         return {
             "status": "ok",
             "mode": "read-only-local-sqlite",
