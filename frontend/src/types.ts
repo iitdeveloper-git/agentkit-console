@@ -124,6 +124,7 @@ export interface InboxItem {
   updated_at?: string;
   pr_url?: string;
   notes?: string;
+  status_note?: string;
 }
 
 export interface OverviewKpis {

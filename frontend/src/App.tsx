@@ -747,33 +747,44 @@ export function App() {
               </div>
             </div>
             <section className="kanban-grid">
+            {(() => {
+              const queuedInbox = inbox.filter((i) => i.status === "queued");
+              const activeInbox = inbox.filter((i) => i.status === "claimed" || i.status === "in_progress");
+              const decisionInbox = inbox.filter((i) => i.status === "needs_info" || i.status === "blocked");
+              const closedInbox = inbox.filter((i) => i.status === "done" || i.status === "rejected" || i.status === "cancelled");
+              const renderInboxCard = (i: InboxItem, badgeCls: string) => (
+                <div key={i.inbox_id} className="kanban-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                      {i.repo_id} · {i.inbox_id}
+                    </span>
+                    <span className={`pill ${badgeCls} mono`}>{i.status}</span>
+                  </div>
+                  <div style={{ fontWeight: 600 }}>{i.title}</div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    {i.priority}{i.status_note ? ` · ${i.status_note}` : ""}
+                  </div>
+                </div>
+              );
+              return (
+                <>
             <div className="kanban-col">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <strong>CEO Inbox</strong>
-                <span className="pill pill-green mono">{inbox.length}</span>
+                <span className="pill pill-green mono">{queuedInbox.length}</span>
               </div>
               <div className="kanban-col-scroll">
-                {inbox.map((i) => (
-                  <div key={i.inbox_id} className="kanban-card">
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                        {i.repo_id}
-                      </span>
-                      <span className="pill pill-green mono">{i.status}</span>
-                    </div>
-                    <div style={{ fontWeight: 600 }}>{i.title}</div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{i.priority}</div>
-                  </div>
-                ))}
+                {queuedInbox.map((i) => renderInboxCard(i, "pill-green"))}
               </div>
             </div>
 
             <div className="kanban-col">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <strong>In Progress</strong>
-                <span className="pill pill-sec mono">{inProgressTasks.length}</span>
+                <span className="pill pill-sec mono">{activeInbox.length + inProgressTasks.length}</span>
               </div>
               <div className="kanban-col-scroll">
+                {activeInbox.map((i) => renderInboxCard(i, "pill-green"))}
                 {inProgressTasks.map((t) => (
                   <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -790,9 +801,10 @@ export function App() {
             <div className="kanban-col">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <strong>Needs Decision</strong>
-                <span className="pill pill-amber mono">{waitingTasks.length}</span>
+                <span className="pill pill-amber mono">{decisionInbox.length + waitingTasks.length}</span>
               </div>
               <div className="kanban-col-scroll">
+                {decisionInbox.map((i) => renderInboxCard(i, "pill-amber"))}
                 {waitingTasks.map((t) => (
                   <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -811,9 +823,10 @@ export function App() {
             <div className="kanban-col">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <strong>Done</strong>
-                <span className="pill mono">{doneTasks.length}</span>
+                <span className="pill mono">{closedInbox.length + doneTasks.length}</span>
               </div>
               <div className="kanban-col-scroll">
+                {safeDonePage === 1 && closedInbox.map((i) => renderInboxCard(i, i.status === "rejected" ? "pill-rose" : ""))}
                 {pagedDoneTasks.map((t) => (
                   <button key={t.task_id} type="button" className="kanban-card" onClick={() => setSelectedTask(t)}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -851,6 +864,9 @@ export function App() {
                 </div>
               )}
             </div>
+                </>
+              );
+            })()}
           </section>
           </div>
         )}
