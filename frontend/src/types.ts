@@ -116,6 +116,7 @@ export interface InboxItem {
   repo_id: string;
   title: string;
   description: string;
+  requirement?: string;
   priority: string;
   status: string;
   claimed_by?: string;

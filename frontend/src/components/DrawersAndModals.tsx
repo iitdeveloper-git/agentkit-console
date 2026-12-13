@@ -4,6 +4,7 @@ import { apiGet, apiPost } from "../api";
 import {
   EventItem,
   GitHubStatus,
+  InboxItem,
   MistakeItem,
   ProjectInfo,
   ScorecardAgent,
@@ -556,6 +557,187 @@ export const TokensModal: React.FC<{
               )}
             </div>
           ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface InboxEventRow {
+  event_id?: string;
+  from_status?: string;
+  to_status?: string;
+  actor?: string;
+  actor_role?: string;
+  note?: string;
+  created_at?: string;
+}
+
+export const InboxDrawer: React.FC<{
+  item: InboxItem | null;
+  onClose: () => void;
+  onUpdated: (msg: string) => void;
+}> = ({ item, onClose, onUpdated }) => {
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [history, setHistory] = useState<InboxEventRow[]>([]);
+
+  useEffect(() => {
+    if (!item) return;
+    setReply("");
+    setErr("");
+    apiGet<{ events: InboxEventRow[] }>(`/api/inbox/${encodeURIComponent(item.inbox_id)}/events`)
+      .then((d) => setHistory(d.events || []))
+      .catch(() => setHistory([]));
+  }, [item]);
+
+  if (!item) return null;
+
+  const sendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reply.trim()) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await apiPost(`/api/inbox/${encodeURIComponent(item.inbox_id)}/reply`, { note: reply.trim() });
+      onUpdated("Reply sent to agent");
+      onClose();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Failed to send reply");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requeueItem = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await apiPost(`/api/inbox/${encodeURIComponent(item.inbox_id)}/requeue`, {});
+      onUpdated("Requirement requeued for agent pickup");
+      onClose();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Failed to requeue");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="drawer-backdrop" onClick={onClose}>
+      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="drawer-head">
+          <div>
+            <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+              {item.repo_id} · {item.inbox_id} · {item.priority}
+            </span>
+            <h3 style={{ margin: "2px 0 0", fontSize: 17 }}>{item.title}</h3>
+          </div>
+          <button type="button" className="btn" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <span
+            className={`pill mono ${
+              item.status === "needs_info"
+                ? "pill-amber"
+                : item.status === "in_progress" || item.status === "queued"
+                  ? "pill-green"
+                  : item.status === "rejected"
+                    ? "pill-rose"
+                    : ""
+            }`}
+          >
+            Status: {item.status}
+          </span>
+          {item.claimed_by && <span className="pill mono">Claimed: {item.claimed_by}</span>}
+        </div>
+
+        {item.status_note && (
+          <div
+            className="panel"
+            style={{
+              background: item.status === "needs_info" ? "var(--am-bg)" : "var(--surface-2)",
+              borderColor: item.status === "needs_info" ? "var(--am-brd)" : "var(--border)",
+              padding: 12,
+            }}
+          >
+            <div className="field-label mono" style={{ marginBottom: 4 }}>
+              AGENT QUESTION / STATUS NOTE
+            </div>
+            <div style={{ fontSize: 13, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
+              {item.status_note}
+            </div>
+          </div>
+        )}
+
+        <div>
+          <div className="field-label mono">REQUIREMENT</div>
+          <div
+            style={{
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              color: "var(--text-muted)",
+              whiteSpace: "pre-wrap",
+              background: "var(--surface-2)",
+              padding: 10,
+              borderRadius: 8,
+            }}
+          >
+            {item.requirement || item.description || "—"}
+          </div>
+        </div>
+
+        <form onSubmit={sendReply} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <label className="field-label mono">CEO REPLY / CLARIFICATION</label>
+          <textarea
+            className="textarea-ctrl"
+            rows={3}
+            placeholder="Answer the agent's questions or provide updated instructions..."
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+          />
+          {err && <div className="pill pill-rose">{err}</div>}
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <button type="button" className="btn" disabled={busy} onClick={requeueItem}>
+              Requeue
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy || !reply.trim()}>
+              {busy ? "Sending..." : "Send Reply →"}
+            </button>
+          </div>
+        </form>
+
+        <div>
+          <div className="field-label mono">TIMELINE ({history.length})</div>
+          <div className="list-stack" style={{ maxHeight: 220, overflowY: "auto" }}>
+            {history.length === 0 ? (
+              <div className="list-row" style={{ color: "var(--text-dim)" }}>
+                No transition events yet.
+              </div>
+            ) : (
+              history.map((ev, idx) => (
+                <div key={ev.event_id || idx} className="list-row" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <div className="mono" style={{ fontSize: 11 }}>
+                      {ev.from_status || "new"} → <strong>{ev.to_status}</strong> ({ev.actor || ev.actor_role || "system"})
+                    </div>
+                    {ev.note && (
+                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                        {ev.note}
+                      </div>
+                    )}
+                  </div>
+                  <span className="mono" style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                    {(ev.created_at || "").slice(11, 16)}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -29,6 +29,7 @@ import { AgentFlowPipeline, AnalyticsBento } from "./components/PipelineAndChart
 import {
   AgentDrawer,
   CeoRequestModal,
+  InboxDrawer,
   TaskDrawer,
   TokensModal,
   WorkspaceDrawer,
@@ -81,6 +82,7 @@ export function App() {
 
   const [selectedAgent, setSelectedAgent] = useState<ScorecardAgent | null>(null);
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
+  const [selectedInbox, setSelectedInbox] = useState<InboxItem | null>(null);
   const [ceoModalOpen, setCeoModalOpen] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
@@ -753,8 +755,14 @@ export function App() {
               const decisionInbox = inbox.filter((i) => i.status === "needs_info" || i.status === "blocked");
               const closedInbox = inbox.filter((i) => i.status === "done" || i.status === "rejected" || i.status === "cancelled");
               const renderInboxCard = (i: InboxItem, badgeCls: string) => (
-                <div key={i.inbox_id} className="kanban-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <button
+                  key={i.inbox_id}
+                  type="button"
+                  className="kanban-card"
+                  style={{ textAlign: "left" }}
+                  onClick={() => setSelectedInbox(i)}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
                     <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
                       {i.repo_id} · {i.inbox_id}
                     </span>
@@ -762,9 +770,9 @@ export function App() {
                   </div>
                   <div style={{ fontWeight: 600 }}>{i.title}</div>
                   <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    {i.priority}{i.status_note ? ` · ${i.status_note}` : ""}
+                    {i.priority}{i.status_note ? ` · ${i.status_note.slice(0, 90)}${i.status_note.length > 90 ? "…" : ""}` : ""}
                   </div>
-                </div>
+                </button>
               );
               return (
                 <>
@@ -1220,6 +1228,14 @@ export function App() {
 
       <AgentDrawer agent={selectedAgent} repoFilter={selectedRepo} onClose={() => setSelectedAgent(null)} />
       <TaskDrawer task={selectedTask} onClose={() => setSelectedTask(null)} />
+      <InboxDrawer
+        item={selectedInbox}
+        onClose={() => setSelectedInbox(null)}
+        onUpdated={(msg) => {
+          refreshAll();
+          showToast(msg);
+        }}
+      />
       <CeoRequestModal
         open={ceoModalOpen}
         projects={projects}
