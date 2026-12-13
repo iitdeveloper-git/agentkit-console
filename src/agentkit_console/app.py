@@ -362,6 +362,9 @@ def create_app(
         display_name = str((body or {}).get("display_name") or repo_id).strip()
         product_name = str((body or {}).get("product_name") or display_name).strip()
         profile = str((body or {}).get("profile") or "standard").strip().lower()
+        existing = next((p for p in active_store.list_projects() if p["repo_id"] == repo_id), None)
+        if existing and existing["org_id"] != oid:
+            raise HTTPException(status_code=403, detail="repo_id is already used by another workspace")
         proj = active_store.upsert_project(repo_id, display_name, product_name, profile, dev_id, org_id=oid)
         raw_tok, tok_rec = active_store.create_token(repo_id, dev_id, role="admin", org_id=oid)
         return {"project": proj, "ingest_token": raw_tok, "token_record": tok_rec}
@@ -725,7 +728,10 @@ def create_app(
         if actor_role != "admin":
             target_dev = dev_id
             target_role = actor_role
-        raw_token, rec = active_store.create_token(repo_id, target_dev, role=target_role, org_id=oid)
+        try:
+            raw_token, rec = active_store.create_token(repo_id, target_dev, role=target_role, org_id=oid)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="repo_id is already used by another workspace") from exc
         return {"token": raw_token, "record": rec}
 
     @app.post("/api/tokens/{token_id}/rotate")
