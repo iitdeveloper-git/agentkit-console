@@ -582,8 +582,10 @@ def create_app(
         body = await request.json()
         repo_id = str((body or {}).get("repo_id") or "").strip()
         title = str((body or {}).get("title") or "").strip()
-        requirement = str((body or {}).get("requirement") or "").strip()
+        requirement = str((body or {}).get("requirement") or (body or {}).get("description") or "").strip()
         priority = str((body or {}).get("priority") or "normal").strip().lower()
+        priority_map = {"critical": "urgent", "medium": "normal"}
+        priority = priority_map.get(priority, priority)
         if not repo_id or not title or not requirement:
             raise HTTPException(status_code=400, detail="repo_id, title, and requirement are required")
         if priority not in {"low", "normal", "high", "urgent"}:

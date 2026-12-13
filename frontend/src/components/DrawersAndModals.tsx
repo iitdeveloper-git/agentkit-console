@@ -262,7 +262,7 @@ export const CeoRequestModal: React.FC<{
       await apiPost("/api/inbox", {
         repo_id: repoId,
         title: title.trim(),
-        description: description.trim(),
+        requirement: description.trim(),
         priority,
       });
       setTitle("");
@@ -321,9 +321,9 @@ export const CeoRequestModal: React.FC<{
             value={priority}
             onChange={(e) => setPriority(e.target.value)}
           >
-            <option value="critical">Critical</option>
+            <option value="urgent">Urgent / Critical</option>
             <option value="high">High</option>
-            <option value="medium">Medium</option>
+            <option value="normal">Normal</option>
             <option value="low">Low</option>
           </select>
         </div>
@@ -336,6 +336,7 @@ export const CeoRequestModal: React.FC<{
             placeholder="Describe expected behaviour and verification..."
             value={description}
             onChange={(e) => setDescription(e.target.value)}
+            required
           />
         </div>
 

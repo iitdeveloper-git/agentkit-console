@@ -23,6 +23,7 @@ export async function apiPost<T>(url: string, body?: unknown): Promise<T> {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
   });
   return handle<T>(res);
 }
