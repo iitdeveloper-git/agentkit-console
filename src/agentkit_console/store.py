@@ -568,8 +568,9 @@ class ConsoleStore:
         proj = self._exec("SELECT repo_id, org_id FROM projects WHERE repo_id = ?", (repo_id,), fetch="one")
         if not proj:
             self.upsert_project(repo_id, repo_id, org_id=org_id)
-        else:
-            org_id = proj["org_id"]
+        elif proj["org_id"] != org_id:
+            # repo_id is globally unique: never mint a token for another workspace's project.
+            raise PermissionError(f"Project '{repo_id}' belongs to another workspace")
         self._exec(
             """
             INSERT INTO ingest_tokens (token_id, token_hash, org_id, repo_id, developer_id, role, scope, created_at)
