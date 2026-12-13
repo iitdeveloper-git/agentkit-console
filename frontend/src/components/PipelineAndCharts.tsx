@@ -41,22 +41,27 @@ interface FlowNodeSpec {
 
 const FLOW_NODES: FlowNodeSpec[] = [
   { role: "owner", label: "CEO (You)", xPct: 50, yPct: 9 },
-  { role: "cto", label: "CTO", xPct: 30, yPct: 28 },
-  { role: "product-manager", label: "Product Mgr", xPct: 74, yPct: 28 },
-  { role: "manager", label: "Eng Manager", xPct: 30, yPct: 48 },
-  { role: "market-analyst", label: "Market Analyst", xPct: 64, yPct: 48 },
-  { role: "sales-marketing", label: "Sales & Mktg", xPct: 86, yPct: 48 },
-  { role: "architect", label: "Architect", xPct: 10, yPct: 70 },
-  { role: "builder", label: "Builder", xPct: 30, yPct: 70 },
+  { role: "cto", label: "CTO", xPct: 30.5, yPct: 28 },
+  { role: "product-manager", label: "Product Mgr", xPct: 73, yPct: 28 },
+  { role: "manager", label: "Eng Manager", xPct: 30.5, yPct: 48 },
+  { role: "market-analyst", label: "Market Analyst", xPct: 63, yPct: 48 },
+  { role: "sales-marketing", label: "Sales & Mktg", xPct: 85, yPct: 48 },
+  { role: "architect", label: "Architect", xPct: 11, yPct: 70 },
+  { role: "builder", label: "Builder", xPct: 30.5, yPct: 70 },
   { role: "reviewer", label: "Reviewer", xPct: 50, yPct: 70 },
-  { role: "tester", label: "Tester", xPct: 70, yPct: 70 },
-  { role: "security", label: "Security", xPct: 90, yPct: 70 },
-  { role: "deployer", label: "Deployer", xPct: 10, yPct: 90 },
-  { role: "orchestrator", label: "Orchestrator", xPct: 30, yPct: 90 },
+  { role: "tester", label: "Tester", xPct: 69.5, yPct: 70 },
+  { role: "security", label: "Security", xPct: 89, yPct: 70 },
+  { role: "deployer", label: "Deployer", xPct: 11, yPct: 90 },
+  { role: "orchestrator", label: "Orchestrator", xPct: 30.5, yPct: 90 },
   { role: "verifier", label: "Verifier", xPct: 50, yPct: 90 },
-  { role: "ui-ux", label: "UI/UX", xPct: 70, yPct: 90 },
-  { role: "docs", label: "Docs", xPct: 90, yPct: 90 },
+  { role: "ui-ux", label: "UI/UX", xPct: 69.5, yPct: 90 },
+  { role: "docs", label: "Docs", xPct: 89, yPct: 90 },
 ];
+
+const ROLE_ALIASES: Record<string, string> = {
+  "ui-ux-designer": "ui-ux",
+  "eng-manager": "manager",
+};
 
 export const AgentFlowPipeline: React.FC<{
   scorecard: ScorecardAgent[];
@@ -82,24 +87,56 @@ export const AgentFlowPipeline: React.FC<{
   const byRole = useMemo(() => {
     const m = new Map<string, ScorecardAgent>();
     for (const a of scorecard) {
-      m.set(a.agent.toLowerCase(), a);
+      const k = a.agent.toLowerCase();
+      m.set(k, a);
+      const alias = ROLE_ALIASES[k];
+      if (alias && !m.has(alias)) m.set(alias, a);
     }
     return m;
   }, [scorecard]);
 
   const activeRole = useMemo(() => {
-    if (inspectedRole && byRole.has(inspectedRole)) return inspectedRole;
+    if (inspectedRole) return inspectedRole;
     const working = scorecard.find((s) => s.status === "working");
-    if (working) return working.agent.toLowerCase();
+    if (working) return ROLE_ALIASES[working.agent.toLowerCase()] || working.agent.toLowerCase();
     if (byRole.has("builder")) return "builder";
     return scorecard[0]?.agent.toLowerCase() || "builder";
   }, [inspectedRole, byRole, scorecard]);
 
-  const inspectedAgent = byRole.get(activeRole) || null;
+  const inspectedAgent: ScorecardAgent = useMemo(() => {
+    const found = byRole.get(activeRole);
+    if (found) return found;
+    if (activeRole === "owner") {
+      return {
+        agent: "owner",
+        status: inboxCount > 0 ? "waiting" : "idle",
+        events: inboxCount,
+        mistakes: 0,
+        first_pass_pct: null,
+        models: [],
+        tasks_done: 0,
+        pending_count: inboxCount,
+        current_task: `${inboxCount} queued in CEO Inbox`,
+      };
+    }
+    return {
+      agent: activeRole,
+      status: "idle",
+      events: 0,
+      mistakes: 0,
+      first_pass_pct: null,
+      models: [],
+      tasks_done: 0,
+      pending_count: 0,
+    };
+  }, [byRole, activeRole, inboxCount]);
 
   const roleEvents = useMemo(() => {
     return events
-      .filter((e) => (e.agent || "").toLowerCase() === activeRole)
+      .filter((e) => {
+        const k = (e.agent || "").toLowerCase();
+        return k === activeRole || ROLE_ALIASES[k] === activeRole;
+      })
       .slice(0, 12);
   }, [events, activeRole]);
 
@@ -187,29 +224,29 @@ export const AgentFlowPipeline: React.FC<{
               aria-hidden="true"
             >
               {/* CEO -> CTO & PM */}
-              <path d="M 500 56 C 500 102, 300 94, 300 132" className="flow-edge lit" />
-              <path d="M 500 56 C 500 102, 740 94, 740 132" className="flow-edge lit" />
+              <path d="M 500 56 C 500 102, 305 94, 305 132" className="flow-edge lit" />
+              <path d="M 500 56 C 500 102, 730 94, 730 132" className="flow-edge lit" />
 
               {/* CTO -> Eng Manager */}
-              <path d="M 300 156 L 300 232" className="flow-edge lit" />
+              <path d="M 305 156 L 305 232" className="flow-edge lit" />
 
               {/* PM -> Market Analyst & Sales & Mktg */}
-              <path d="M 740 156 C 740 198, 640 194, 640 232" className="flow-edge" />
-              <path d="M 740 156 C 740 198, 860 194, 860 232" className="flow-edge" />
+              <path d="M 730 156 C 730 198, 630 194, 630 232" className="flow-edge" />
+              <path d="M 730 156 C 730 198, 850 194, 850 232" className="flow-edge" />
 
               {/* Eng Manager -> Execution Bus -> Row 4A */}
-              <path d="M 300 256 C 300 302, 100 296, 100 342" className="flow-edge" />
-              <path d="M 300 256 L 300 342" className="flow-edge lit" />
-              <path d="M 300 256 C 300 302, 500 296, 500 342" className="flow-edge lit" />
-              <path d="M 300 256 C 300 302, 700 296, 700 342" className="flow-edge" />
-              <path d="M 300 256 C 300 302, 900 296, 900 342" className="flow-edge" />
+              <path d="M 305 256 C 305 302, 110 296, 110 342" className="flow-edge" />
+              <path d="M 305 256 L 305 342" className="flow-edge lit" />
+              <path d="M 305 256 C 305 302, 500 296, 500 342" className="flow-edge lit" />
+              <path d="M 305 256 C 305 302, 695 296, 695 342" className="flow-edge" />
+              <path d="M 305 256 C 305 302, 890 296, 890 342" className="flow-edge" />
 
               {/* Row 4A -> Row 4B */}
-              <path d="M 100 366 L 100 442" className="flow-edge" />
-              <path d="M 300 366 L 300 442" className="flow-edge" />
+              <path d="M 110 366 L 110 442" className="flow-edge" />
+              <path d="M 305 366 L 305 442" className="flow-edge" />
               <path d="M 500 366 L 500 442" className="flow-edge" />
-              <path d="M 700 366 L 700 442" className="flow-edge" />
-              <path d="M 900 366 L 900 442" className="flow-edge" />
+              <path d="M 695 366 L 695 442" className="flow-edge" />
+              <path d="M 890 366 L 890 442" className="flow-edge" />
             </svg>
 
             {/* Edge Data Badges */}
@@ -219,7 +256,7 @@ export const AgentFlowPipeline: React.FC<{
               </span>
             )}
             {builderDone > 0 && (
-              <span className="flow-edge-badge mono" style={{ left: "30%", top: "59%" }}>
+              <span className="flow-edge-badge mono" style={{ left: "30.5%", top: "59%" }}>
                 {builderDone} done
               </span>
             )}
@@ -241,22 +278,20 @@ export const AgentFlowPipeline: React.FC<{
                 statusFilter !== "all" &&
                 (node.role === "owner" ? st !== statusFilter : !ag || st !== statusFilter);
 
+              const taskPrefix = ag?.current_task ? `${ag.current_task} · ` : "";
               const sub =
                 node.role === "owner"
                   ? `${inboxCount} inbox · final say`
                   : ag
-                    ? `${ag.events} ev · ${done} done${err > 0 ? ` · ${err} err` : ""}`
+                    ? `${taskPrefix}${ag.events} ev · ${done} done${err > 0 ? ` · ${err} err` : ""}`
                     : accent.sub;
 
               return (
                 <button
                   key={node.role}
                   type="button"
-                  disabled={!ag && node.role !== "owner"}
-                  onClick={() => {
-                    if (ag) setInspectedRole(node.role);
-                  }}
-                  className={`flow-pill-node ${st}${isSelected ? " selected" : ""}${dimmed ? " dimmed" : ""}`}
+                  onClick={() => setInspectedRole(node.role)}
+                  className={`flow-pill-node ${st}${isSelected ? " selected" : ""}${dimmed ? " dimmed" : ""}${ag && ag.events > 0 ? " active-role" : ""}`}
                   style={
                     {
                       left: `${node.xPct}%`,
@@ -266,7 +301,7 @@ export const AgentFlowPipeline: React.FC<{
                       "--node-glow": accent.glow,
                     } as React.CSSProperties
                   }
-                  title={ag ? `Inspect ${node.label}` : node.label}
+                  title={`Click to inspect ${node.label}`}
                 >
                   <RoleAvatar role={node.role} size="sm" status={st} />
                   <div className="flow-pill-text">

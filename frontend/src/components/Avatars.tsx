@@ -151,6 +151,14 @@ const ROLE_MAP: Record<string, RoleVisual> = {
     brd: "var(--am-brd)",
     Icon: Palette,
   },
+  "ui-ux-designer": {
+    label: "UI/UX",
+    short: "UX",
+    bg: "var(--am-bg)",
+    fg: "var(--amber)",
+    brd: "var(--am-brd)",
+    Icon: Palette,
+  },
   docs: {
     label: "Docs",
     short: "DC",
