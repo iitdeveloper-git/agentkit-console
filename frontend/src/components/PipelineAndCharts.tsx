@@ -278,7 +278,8 @@ export const AgentFlowPipeline: React.FC<{
                 statusFilter !== "all" &&
                 (node.role === "owner" ? st !== statusFilter : !ag || st !== statusFilter);
 
-              const taskPrefix = ag?.current_task ? `${ag.current_task} · ` : "";
+              const rawTask = (ag?.current_task || "").trim();
+              const taskPrefix = rawTask && rawTask !== "—" && rawTask !== "-" ? `${rawTask} · ` : "";
               const sub =
                 node.role === "owner"
                   ? `${inboxCount} inbox · final say`
