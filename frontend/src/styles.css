@@ -859,8 +859,8 @@ body,
 
 .flow-canvas {
   position: relative;
-  min-width: 940px;
-  height: 490px;
+  min-width: 960px;
+  height: 540px;
   transition: transform 150ms ease;
 }
 
@@ -968,6 +968,15 @@ body,
 .flow-pill-sub {
   font-size: 9.5px;
   color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.flow-pill-models {
+  font-size: 8.5px;
+  color: var(--accent);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

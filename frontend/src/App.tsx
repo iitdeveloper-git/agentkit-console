@@ -23,7 +23,6 @@ import {
   X,
 } from "lucide-react";
 import { apiGet, apiPost } from "./api";
-import { AgentCard } from "./components/AgentCard";
 import { formatRoleName, ModelBadge, RoleAvatar } from "./components/Avatars";
 import { AgentFlowPipeline, AnalyticsBento } from "./components/PipelineAndCharts";
 import {
@@ -587,7 +586,9 @@ export function App() {
               <AgentFlowPipeline
                 scorecard={scorecard}
                 events={events}
+                mistakes={mistakes}
                 inboxCount={inbox.filter((i) => i.status === "queued").length}
+                repoFilter={selectedRepo}
                 statusFilter={statusFilter}
                 onStatusFilterChange={setStatusFilter}
                 statusCounts={statusCounts}
@@ -697,24 +698,21 @@ export function App() {
             <div className="page-head">
               <div>
                 <h1 className="page-head-title">Agents &amp; Runtime</h1>
-                <p className="page-head-sub">Role avatars, model usage, coaching notes, and system exclusions</p>
+                <p className="page-head-sub">Unified org hierarchy, live model usage, inspector &amp; system exclusions</p>
               </div>
             </div>
-            <section className="panel">
-              <div className="panel-header">
-                <div>
-                  <h2 className="panel-title">All Agent Roles ({scorecard.length})</h2>
-                  <p className="panel-sub">
-                    Role avatars + model badges · Click any role to inspect coaching &amp; event timeline
-                  </p>
-                </div>
-              </div>
-              <div className="agent-grid">
-                {scorecard.map((ag) => (
-                  <AgentCard key={ag.agent} agent={ag} onSelect={setSelectedAgent} />
-                ))}
-              </div>
-            </section>
+
+            <AgentFlowPipeline
+              scorecard={scorecard}
+              events={events}
+              mistakes={mistakes}
+              inboxCount={inbox.filter((i) => i.status === "queued").length}
+              repoFilter={selectedRepo}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              statusCounts={statusCounts}
+              onSelectAgent={setSelectedAgent}
+            />
 
             <section className="panel">
               <div className="panel-header">

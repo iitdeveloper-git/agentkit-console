@@ -1064,6 +1064,13 @@ class ConsoleStore:
         has_tok = any(e["tokens_status"] == "recorded" for e in events_out)
         owner_summary = {"events": len(overrides), "latest_task": overrides[0]["task_id"] if overrides else "—"}
 
+        task_verdicts: dict[tuple[str, str], list[str]] = {}
+        for ev in reversed(events_out):
+            if ev["event_type"] == "review_verdict" and ev["task_id"] not in ("", "unassigned"):
+                task_verdicts.setdefault((ev["repo_id"], ev["task_id"]), []).append(ev["result"])
+        first_pass_ok = sum(1 for vlist in task_verdicts.values() if vlist and vlist[0] == "approved")
+        first_pass_pct = round(first_pass_ok * 100.0 / len(task_verdicts), 1) if task_verdicts else None
+
         return {
             "mode": "read-only-server-postgres" if self.is_postgres else "read-only-server-sqlite",
             "overview": {
@@ -1075,7 +1082,7 @@ class ConsoleStore:
                 "waiting_owner_tasks": q_counts["waiting-owner"],
                 "waiting_review_tasks": q_counts["waiting-review"],
                 "done_tasks": q_counts["done"],
-                "first_pass_pct": None,
+                "first_pass_pct": first_pass_pct,
                 "guardrail_blocks": len(blocks),
                 "enforcement_overrides": len(overrides),
                 "mistakes": len(mistakes_out),

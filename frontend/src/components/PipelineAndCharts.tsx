@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { apiGet } from "../api";
 import { EventItem, MistakeItem, OverviewData, ScorecardAgent } from "../types";
 import { formatRoleName, ModelBadge, RoleAvatar } from "./Avatars";
 
@@ -66,7 +67,9 @@ const ROLE_ALIASES: Record<string, string> = {
 export const AgentFlowPipeline: React.FC<{
   scorecard: ScorecardAgent[];
   events: EventItem[];
+  mistakes: MistakeItem[];
   inboxCount: number;
+  repoFilter?: string;
   statusFilter: string;
   onStatusFilterChange: (f: string) => void;
   statusCounts: { working: number; waiting: number; blocked: number; idle: number };
@@ -74,15 +77,19 @@ export const AgentFlowPipeline: React.FC<{
 }> = ({
   scorecard,
   events,
+  mistakes,
   inboxCount,
+  repoFilter,
   statusFilter,
   onStatusFilterChange,
   statusCounts,
   onSelectAgent,
 }) => {
   const [zoom, setZoom] = useState(1);
-  const [inspectorTab, setInspectorTab] = useState<"details" | "logs" | "metrics">("details");
+  const [inspectorTab, setInspectorTab] = useState<"details" | "logs" | "metrics" | "coaching">("details");
   const [inspectedRole, setInspectedRole] = useState<string>("");
+  const [coachingText, setCoachingText] = useState<string>("");
+  const [coachingLoading, setCoachingLoading] = useState(false);
 
   const byRole = useMemo(() => {
     const m = new Map<string, ScorecardAgent>();
@@ -139,6 +146,23 @@ export const AgentFlowPipeline: React.FC<{
       })
       .slice(0, 12);
   }, [events, activeRole]);
+
+  const roleMistakes = useMemo(() => {
+    return mistakes.filter((m) => {
+      const k = (m.agent || "").toLowerCase();
+      return k === activeRole || ROLE_ALIASES[k] === activeRole;
+    });
+  }, [mistakes, activeRole]);
+
+  useEffect(() => {
+    if (inspectorTab !== "coaching") return;
+    setCoachingLoading(true);
+    const repo = repoFilter || "sendrin";
+    apiGet<{ content?: string }>(`/api/coaching?repo=${encodeURIComponent(repo)}&role=${encodeURIComponent(activeRole)}`)
+      .then((d) => setCoachingText(d.content || "No coaching note recorded for this role."))
+      .catch(() => setCoachingText("No coaching note recorded for this role."))
+      .finally(() => setCoachingLoading(false));
+  }, [inspectorTab, activeRole, repoFilter]);
 
   const builderAg = byRole.get("builder");
   const builderDone = builderAg ? (builderAg.tasks_done ?? builderAg.completed_week ?? builderAg.done_count ?? 0) : 0;
@@ -287,6 +311,12 @@ export const AgentFlowPipeline: React.FC<{
                     ? `${taskPrefix}${ag.events} ev · ${done} done${err > 0 ? ` · ${err} err` : ""}`
                     : accent.sub;
 
+              const passLabel =
+                ag?.first_pass_pct !== null && ag?.first_pass_pct !== undefined
+                  ? `${ag.first_pass_pct}% pass`
+                  : "";
+              const modelList = (ag?.models || []).slice(0, 2);
+
               return (
                 <button
                   key={node.role}
@@ -308,6 +338,13 @@ export const AgentFlowPipeline: React.FC<{
                   <div className="flow-pill-text">
                     <span className="flow-pill-title">{node.label}</span>
                     <span className="flow-pill-sub mono">{sub}</span>
+                    {(modelList.length > 0 || passLabel) && (
+                      <span className="flow-pill-models mono">
+                        {modelList.map((m) => `${m.model} (${m.events})`).join(" · ")}
+                        {modelList.length > 0 && passLabel ? " · " : ""}
+                        {passLabel}
+                      </span>
+                    )}
                   </div>
                   <span className={`flow-status-dot ${st}`} />
                 </button>
@@ -325,6 +362,7 @@ export const AgentFlowPipeline: React.FC<{
               ["details", "Agent Details"],
               ["logs", "Execution Logs"],
               ["metrics", "Metrics"],
+              ["coaching", "Coaching"],
             ] as const
           ).map(([tab, label]) => (
             <button
@@ -466,6 +504,53 @@ export const AgentFlowPipeline: React.FC<{
                       justifyContent: "space-between",
                     }}
                   >
+                    <span>MISTAKES &amp; ERRORS ({roleMistakes.length})</span>
+                  </div>
+                  <div className="inspector-history" style={{ marginBottom: 10 }}>
+                    {roleMistakes.length === 0 ? (
+                      <div className="list-row" style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                        No mistakes recorded for this role.
+                      </div>
+                    ) : (
+                      roleMistakes.slice(0, 4).map((m, idx) => (
+                        <div
+                          key={m.id || m.mistake_id || idx}
+                          className="inspector-log-item"
+                          style={{ borderColor: "var(--ro-brd)", background: "var(--ro-bg)" }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
+                            <span className="pill pill-rose mono">{m.category}</span>
+                            <span className="mono" style={{ color: "var(--text-dim)" }}>
+                              {m.severity || "medium"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, marginTop: 4 }}>
+                            {m.description || m.summary || "—"}
+                          </div>
+                          {(m.caught_by || m.check_added) && (
+                            <div className="mono" style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 3 }}>
+                              {m.caught_by ? `caught by ${m.caught_by}` : ""}
+                              {m.caught_by && m.check_added ? " · " : ""}
+                              {m.check_added ? `check: ${m.check_added}` : ""}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11,
+                      color: "var(--text-dim)",
+                      marginBottom: 6,
+                      display: "flex",
+                      justifyContent: "space-between",
+                    }}
+                  >
                     <span>EXECUTION HISTORY</span>
                     <span>{roleEvents.length} recent</span>
                   </div>
@@ -501,8 +586,14 @@ export const AgentFlowPipeline: React.FC<{
                 ) : (
                   roleEvents.map((ev) => (
                     <div key={ev.event_id} className="inspector-log-item">
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
-                        <span className="pill mono">{ev.event_type}</span>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, gap: 6 }}>
+                        <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                          <span className="pill mono">{ev.event_type}</span>
+                          {ev.model && <ModelBadge model={ev.model} />}
+                          {ev.repo && (
+                            <span className="mono" style={{ color: "var(--text-dim)" }}>{ev.repo}</span>
+                          )}
+                        </span>
                         <span className="mono" style={{ color: "var(--text-dim)" }}>
                           {(ev.ts || "").replace("T", " ").slice(0, 19)}
                         </span>
@@ -539,6 +630,12 @@ export const AgentFlowPipeline: React.FC<{
                     {inspectedAgent.tasks_done ?? inspectedAgent.completed_week ?? inspectedAgent.done_count ?? 0} / {inspectedAgent.pending_count ?? 0}
                   </span>
                 </div>
+                <div className="inspector-kv">
+                  <span className="inspector-kv-k">Mistakes / Error Rate</span>
+                  <span className="mono" style={{ color: inspectedAgent.mistakes > 0 ? "var(--rose)" : undefined }}>
+                    {inspectedAgent.mistakes} ({inspectedAgent.events > 0 ? `${Math.round((inspectedAgent.mistakes / inspectedAgent.events) * 100)}%` : "0%"})
+                  </span>
+                </div>
                 <div style={{ marginTop: 8 }}>
                   <div className="mono" style={{ fontSize: 10.5, color: "var(--text-dim)", marginBottom: 6 }}>
                     MODEL BREAKDOWN
@@ -552,6 +649,32 @@ export const AgentFlowPipeline: React.FC<{
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {inspectorTab === "coaching" && (
+              <div style={{ maxHeight: 340, overflowY: "auto" }}>
+                {coachingLoading ? (
+                  <div className="list-row" style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                    Loading CTO coaching note...
+                  </div>
+                ) : (
+                  <pre
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      lineHeight: 1.5,
+                      whiteSpace: "pre-wrap",
+                      background: "var(--surface-2)",
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      margin: 0,
+                    }}
+                  >
+                    {coachingText}
+                  </pre>
+                )}
               </div>
             )}
           </div>
