@@ -1,25 +1,40 @@
-# AgentKit Console (P2 Local Mode)
+# AgentKit Console
 
-Read-only local companion UI for watching one or more [AgentKit](https://github.com/iitdeveloper-git/agentkit)-governed repositories side-by-side.
+Control plane for [AgentKit](https://github.com/iitdeveloper-git/agentkit)-governed repositories. It runs in one of two modes.
 
-- **Zero external DB server (P2):** opens each repository's `.agentkit/state.db` in SQLite read-only mode (`?mode=ro`) with clean fallback to `logs/events.jsonl`, `logs/mistakes.jsonl`, `logs/discussions/*.md`, `tasks/*/*.md`, and `docs/product/definition-of-sellable.md`.
-- **Read-only by design:** exposes `GET` routes only — no mutations, no remote approval buttons, and no writes to any watched repository.
-- **Views:**
-  - **CEO Portfolio:** cross-repo summary, Sellable progress %, active / waiting-owner / waiting-review queues, filterable task ledger.
-  - **CTO Quality & Telemetry:** per-role / per-model scorecards, attribution health (% role & task attributed vs unassigned hooks), mistake ledger, guardrail blocks, and owner enforcement overrides.
-  - **Activity & Discussions:** chronological event timeline (hook telemetry noise hidden by default with a toggle) plus task brief & `logs/discussions/<TASK-ID>.md` drilldown drawer.
+| | **Local mode** (`--repos`) | **Server mode** (`DATABASE_URL`) |
+|---|---|---|
+| Data | reads each repo's `.agentkit/state.db` (`?mode=ro`) and `logs/`, `tasks/` | PostgreSQL (or SQLite for dev), filled by agents via `POST /api/v1/ingest` |
+| Auth | none (bind to 127.0.0.1) | IAM (OIDC) login, workspaces, roles |
+| Writes | **none**, GET routes only | inbox, approvals, tokens, projects, members (admin only) |
 
-## Quickstart
+## Server mode
+
+- **Login and roles:** IAM (OIDC) sign-in. Each user gets a workspace. Workspace roles are `admin`, `member` and `readonly`. Every write route requires `admin`, except ingest tokens, which `member` may manage for themselves. `readonly` members can only view.
+- **Ingest tokens:** per-repo, write-only (`akc_...`), stored hashed. Agents send events and mistakes with them, and poll the CEO Inbox. A token can never read Console data. A workspace can only mint tokens for its own projects.
+- **CEO Inbox:** admins queue requirements in the UI. Agents claim them (`/api/v1/inbox/{id}/claim`) and report `in_progress`, `needs_info`, `rejected` or `done`. Admins can reply or requeue.
+- **Approvals:** admins approve or request changes on waiting tasks, optionally merging the PR through the GitHub App. Every decision is audited.
+- **Views:** Overview, Execution Flow, Live Agent Inspector, Tasks and Inbox, Quality scorecard, Mistakes, Activity.
+- **Fails closed:** with a database configured, the Console refuses to start without `IAM_ISSUER`, `IAM_CLIENT_ID` and `SESSION_SECRET`. `AGENTKIT_ALLOW_NO_AUTH=1` overrides this for local development only.
+- **Public routes:** `GET /api/health` returns only `{"status":"ok"}`. Ingest, inbox and webhook routes authenticate with a token or signature.
+
+Configuration is in `.env.example`. Production runs as a container (`compose.prod.yaml`, Caddy config in `deploy/caddy/`).
+
+## Local mode quickstart
 
 ```bash
 pip install -e .
 agentkit-console --repos /path/to/repo-a /path/to/repo-b --port 8765
 ```
 
-Or without installing:
+Without installing: `PYTHONPATH=src python3 -m agentkit_console --repos /path/a /path/b --port 8765`, then open `http://127.0.0.1:8765`.
+
+Local mode never writes to a watched repository.
+
+## Development
 
 ```bash
-PYTHONPATH=src python3 -m agentkit_console --repos /Users/ravi/Projects/ett_gns /Users/ravi/Projects/agentkit --port 8765
+pip install -e '.[dev]'
+pytest -q
+cd frontend && npm ci && npm run build   # outputs to src/agentkit_console/static/dist
 ```
-
-Then open `http://127.0.0.1:8765`.

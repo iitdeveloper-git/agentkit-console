@@ -92,7 +92,7 @@ def create_app(
 
     app = FastAPI(
         title="AgentKit Console (P3 Server Mode)" if active_store is not None else "AgentKit Console (P2 Local Mode)",
-        description="Read-only local & remote multi-repo control plane for AgentKit ecosystems.",
+        description="Multi-repo control plane for AgentKit ecosystems: read-only local mode, IAM-protected server mode.",
         version="0.3.0",
         lifespan=_lifespan,
     )
