@@ -4,7 +4,8 @@ export type PageId =
   | "tasks"
   | "quality"
   | "activity"
-  | "projects";
+  | "projects"
+  | "hq";
 
 export type AgentStatus = "working" | "waiting" | "blocked" | "failed" | "idle" | "stale";
 
@@ -111,6 +112,31 @@ export interface ProjectInfo {
   sellable_pct?: number | null;
 }
 
+export interface HQRegistration {
+  jira_key: string;
+  task_id: string;
+  placement: "" | "backlog" | "current" | "future";
+  sprint_id: string;
+  registration_status: "registered" | "pending" | "failed";
+  dispatch_allowed: boolean;
+}
+
+export interface HQIntakeOptions {
+  enabled: boolean;
+  owners: string[];
+  sprints: {id: string; name: string; state: "active" | "future"}[];
+}
+
+export interface HQOverview {
+  enabled: boolean;
+  specialists: {id: string; label: string; configured: boolean; activity: string;
+    last_observed?: string | null; task_id?: string | null}[];
+  schedules: {source_status: string; source?: string; items: {
+    id?: string; name?: string; source?: string; state?: string; next_run?: string;
+    last_run?: string; last_result?: string;
+  }[]};
+}
+
 export interface InboxItem {
   inbox_id: string;
   repo_id: string;
@@ -126,6 +152,8 @@ export interface InboxItem {
   pr_url?: string;
   notes?: string;
   status_note?: string;
+  hq_registration?: HQRegistration;
+  hq_feedback_status?: "not_reported" | "pending" | "synced" | "failed";
 }
 
 export interface OverviewKpis {

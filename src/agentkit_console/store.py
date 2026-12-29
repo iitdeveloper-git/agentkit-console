@@ -331,6 +331,14 @@ class ConsoleStore:
         self._ensure_column("ingest_tokens", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
         self._ensure_column("events", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
         self._ensure_column("alert_log", "org_id", "TEXT NOT NULL DEFAULT 'org_iitdeveloper'")
+        self._ensure_column("feature_inbox", "hq_meta_json", "TEXT NOT NULL DEFAULT ''")
+        self._exec("""
+            CREATE TABLE IF NOT EXISTS hq_registration_locks (
+                org_id TEXT PRIMARY KEY,
+                holder TEXT NOT NULL,
+                until_ts TEXT NOT NULL
+            )
+        """)
         self.ensure_default_org()
 
     def close(self) -> None:
@@ -1208,6 +1216,101 @@ class ConsoleStore:
         )
         self._record_inbox_event(inbox_id, org_id, "", "queued", created_by, "admin", "Created")
         return self.get_inbox_item(inbox_id, org_id=org_id) or {}
+
+    def create_hq_inbox(self, *, org_id: str, request_id: str, repo_id: str,
+                        title: str, requirement: str, priority: str, created_by: str,
+                        placement: str, sprint_id: str, owner: str) -> dict[str, Any]:
+        # Deterministic request ID scoped to the authenticated workspace.
+        inbox_id = "req_" + hashlib.sha256(f"{org_id}:{request_id}".encode()).hexdigest()[:32]
+        meta = {"placement": placement, "sprint_id": sprint_id, "owner": owner,
+                "registration_status": "pending", "dispatch_allowed": False}
+        now = _now_iso()
+        count = self._exec("""
+            INSERT INTO feature_inbox
+             (inbox_id, org_id, repo_id, title, requirement, priority, status, created_by,
+              status_note, updated_by_role, created_at, updated_at, hq_meta_json)
+             VALUES (?, ?, ?, ?, ?, ?, 'needs_info', ?, 'Registration pending', 'admin', ?, ?, ?)
+             ON CONFLICT (inbox_id) DO NOTHING
+        """, (inbox_id, org_id, repo_id, title, requirement, priority, created_by,
+              now, now, json.dumps(meta, sort_keys=True)))
+        item = self.get_inbox_item(inbox_id, org_id=org_id)
+        if not item:
+            raise ValueError("HQ request ID collision")
+        actual = self.hq_meta(item)
+        expected = (repo_id, title, requirement, priority, placement, sprint_id, owner)
+        current = (item["repo_id"], item["title"], item["requirement"], item["priority"],
+                   actual.get("placement"), actual.get("sprint_id"), actual.get("owner"))
+        if current != expected:
+            raise ValueError("Request ID already used for a different task")
+        if count:
+            self._record_inbox_event(inbox_id, org_id, "", "needs_info", created_by, "admin", "Registration pending")
+        return item
+
+    @staticmethod
+    def hq_meta(item: dict[str, Any]) -> dict[str, Any]:
+        try:
+            parsed = json.loads(item.get("hq_meta_json") or "{}")
+            return parsed if isinstance(parsed, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def hq_lock(self, org_id: str, holder: str) -> bool:
+        # One registration writer per workspace across Console processes.
+        now = _now_iso()
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
+        count = self._exec("""
+            INSERT INTO hq_registration_locks (org_id, holder, until_ts) VALUES (?, ?, ?)
+            ON CONFLICT(org_id) DO UPDATE SET holder = excluded.holder, until_ts = excluded.until_ts
+            WHERE hq_registration_locks.until_ts < ?
+        """, (org_id, holder, expires, now))
+        return bool(count)
+
+    def hq_unlock(self, org_id: str, holder: str) -> None:
+        self._exec("DELETE FROM hq_registration_locks WHERE org_id = ? AND holder = ?", (org_id, holder))
+
+    def save_hq_meta(self, inbox_id: str, org_id: str, meta: dict[str, Any]) -> None:
+        self._exec("UPDATE feature_inbox SET hq_meta_json = ?, updated_at = ? WHERE inbox_id = ? AND org_id = ?",
+                   (json.dumps(meta, sort_keys=True), _now_iso(), inbox_id, org_id))
+
+    def finish_hq_registration(self, inbox_id: str, org_id: str, meta: dict[str, Any], note: str,
+                               actor: str) -> dict[str, Any]:
+        status = "queued" if meta.get("registration_status") == "registered" and meta.get("dispatch_allowed") is True else "needs_info"
+        old = self.get_inbox_item(inbox_id, org_id=org_id)
+        if not old:
+            raise ValueError("HQ request no longer exists")
+        count = self._exec("""
+            UPDATE feature_inbox SET hq_meta_json = ?, status = ?, status_note = ?,
+                updated_by_role = 'admin', updated_at = ?
+            WHERE inbox_id = ? AND org_id = ? AND status IN ('needs_info','queued') AND claimed_by = ''
+        """, (json.dumps(meta, sort_keys=True), status, note, _now_iso(), inbox_id, org_id))
+        if count:
+            self._record_inbox_event(inbox_id, org_id, old["status"], status, actor, "admin", note)
+        return self.get_inbox_item(inbox_id, org_id=org_id) or {}
+
+    def hq_specialists(self, org_id: str, telemetry_repo: str) -> list[dict[str, Any]]:
+        definitions = [("hq-operations","HQ / Operations"), ("marketing","Marketing"),
+                       ("sales","Sales"), ("engineering-architect","Engineering Architect"), ("finance","Finance")]
+        result = []
+        for key, label in definitions:
+            event = None
+            if telemetry_repo:
+                event = self._exec("""
+                    SELECT task_id, received_at FROM events WHERE org_id = ? AND repo_id = ?
+                      AND agent = ? ORDER BY received_at DESC LIMIT 1
+                """, (org_id, telemetry_repo, "hq:" + key), fetch="one")
+            activity = "unknown"
+            if event:
+                try:
+                    elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(event["received_at"])).total_seconds()
+                    if elapsed >= 0:
+                        activity = "observed" if elapsed <= 900 else "stale"
+                except (ValueError, TypeError):
+                    pass
+            result.append({"id": key, "label": label, "configured": True,
+                           "activity": activity,
+                           "last_observed": event.get("received_at") if event else None,
+                           "task_id": event.get("task_id") if event else None})
+        return result
 
     def _record_inbox_event(
         self,

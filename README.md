@@ -20,6 +20,10 @@ Control plane for [AgentKit](https://github.com/iitdeveloper-git/agentkit)-gover
 
 Configuration is in `.env.example`. Production runs as a container (`compose.prod.yaml`, Caddy config in `deploy/caddy/`).
 
+## Optional HQ integration
+
+Use the [HQ integration guide](docs/integrations/hq.md) for founder-only Jira/Tasks registration, verified sprint dispatch, company specialist telemetry and read-only schedule visibility. Disabled by default; requires scoped connectors and staged owner review.
+
 ## Local mode quickstart
 
 ```bash

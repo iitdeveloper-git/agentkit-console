@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+hq = ["google-auth[requests]>=2.30"]
 server = [
   "psycopg[binary]>=3.2",
 ]
