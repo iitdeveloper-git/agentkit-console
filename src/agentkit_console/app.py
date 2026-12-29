@@ -6,6 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -32,6 +33,7 @@ from agentkit_console.github_sync import (
     sync_github_repo,
     verify_github_signature,
 )
+from agentkit_console.hq import HQConfig, HQConnector, HQError, public_registration
 from agentkit_console.ingest import MAX_PAYLOAD_BYTES, SlidingWindowRateLimiter, validate_ingest_payload, validate_mistakes
 from agentkit_console.reader import (
     RepoConfig,
@@ -55,6 +57,7 @@ def create_app(
     iam_config: IAMConfig | None = None,
     github_config: GitHubAppConfig | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
+    hq_connector: HQConnector | None = None,
 ) -> FastAPI:
     db_url = database_url if database_url is not None else os.environ.get("DATABASE_URL", "").strip()
     active_store = store if store is not None else (ConsoleStore(db_url) if db_url else None)
@@ -68,6 +71,10 @@ def create_app(
             )
         if iam.enabled and iam_config is None and not os.environ.get("SESSION_SECRET"):
             raise RuntimeError("Server mode requires an explicit SESSION_SECRET (a random one would log everyone out on restart).")
+    hq_cfg = HQConfig.from_env() if hq_connector is None else hq_connector.config
+    hq = hq_connector or (HQConnector(hq_cfg) if hq_cfg is not None else None)
+    if hq is not None and (active_store is None or not iam.enabled):
+        raise RuntimeError("HQ registration requires authenticated server mode")
     limiter = rate_limiter if rate_limiter is not None else SlidingWindowRateLimiter()
     repo_configs: list[RepoConfig] = [] if active_store is not None else resolve_repo_configs(repo_paths or [])
 
@@ -267,6 +274,102 @@ def create_app(
         if role != "admin":
             raise HTTPException(status_code=403, detail="Admin role required")
         return role, oid
+
+    def _hq_enabled(oid: str) -> bool:
+        return hq is not None and hq.config.org_id == oid
+
+    def _require_hq_founder(request: Request, oid: str) -> None:
+        if not _hq_enabled(oid):
+            return
+        actor, role, _ = _current_actor(request)
+        if (not iam.enabled or role != "admin" or not hq
+                or actor.strip().lower() != hq.config.founder_email.strip().lower()):
+            raise HTTPException(status_code=403, detail="HQ founder authorization required")
+
+    def _hq_item(item: dict[str, Any], *, fresh: bool = False) -> dict[str, Any]:
+        result = {k: v for k, v in item.items() if k != "hq_meta_json"}
+        meta = active_store.hq_meta(item)
+        if _hq_enabled(item["org_id"]) or meta:
+            if not _hq_enabled(item["org_id"]):
+                meta["dispatch_allowed"] = False
+            elif fresh:
+                meta["dispatch_allowed"] = hq.eligible(item, meta)
+            result["hq_registration"] = public_registration(meta)
+            result["hq_feedback_status"] = meta.get("feedback_status", "not_reported")
+        return result
+
+    def _register_hq(item: dict[str, Any], actor: str) -> dict[str, Any]:
+        oid, iid = item["org_id"], item["inbox_id"]
+        meta = active_store.hq_meta(item)
+        if not meta or hq is None:
+            raise HTTPException(status_code=409, detail="No HQ registration exists for this item")
+        if item["status"] not in {"needs_info", "queued"} or item["claimed_by"]:
+            return item
+        holder = secrets.token_hex(16)
+        if not active_store.hq_lock(oid, holder):
+            raise HTTPException(status_code=409, detail="Another HQ registration is running; retry with the same request ID")
+        try:
+            # Read after obtaining lock, so checkpoints from previous attempts survive.
+            item = active_store.get_inbox_item(iid, org_id=oid)
+            meta = active_store.hq_meta(item)
+            def checkpoint(data):
+                nonlocal meta
+                meta = dict(data)
+                active_store.save_hq_meta(iid, oid, meta)
+            if meta.get("registration_status") == "registered":
+                if meta.get("placement") == "future" and any(
+                    s["id"] == meta.get("sprint_id") and s["state"] == "active" for s in hq.sprints()
+                ):
+                    meta["placement"] = "current"
+                meta["dispatch_allowed"] = hq.eligible(item, meta)
+            else:
+                meta = hq.register(item, meta, checkpoint)
+            note = "Jira and Tasks registration verified"
+            if not meta.get("dispatch_allowed"):
+                note += "; parked until an eligible current sprint and task readiness are verified"
+            return active_store.finish_hq_registration(iid, oid, meta, note, actor)
+        except HQError as e:
+            meta.update(registration_status="failed", dispatch_allowed=False)
+            return active_store.finish_hq_registration(iid, oid, meta, str(e), actor)
+        finally:
+            active_store.hq_unlock(oid, holder)
+
+    def _sync_hq_progress(item: dict[str, Any]) -> dict[str, Any]:
+        oid, iid = item["org_id"], item["inbox_id"]
+        holder = secrets.token_hex(16)
+        if not _hq_enabled(oid) or not active_store.hq_lock(oid, holder):
+            return item
+        try:
+            current = active_store.get_inbox_item(iid, org_id=oid)
+            meta = active_store.hq_meta(current)
+            try:
+                hq.report_progress(current, meta)
+                meta["feedback_status"] = "synced"
+            except HQError:
+                meta["feedback_status"] = "failed"
+            active_store.save_hq_meta(iid, oid, meta)
+            return active_store.get_inbox_item(iid, org_id=oid) or current
+        finally:
+            active_store.hq_unlock(oid, holder)
+
+    @app.get("/api/hq")
+    def hq_overview(request: Request) -> dict[str, Any]:
+        _, _, oid = _current_actor(request)
+        if not _hq_enabled(oid):
+            return {"enabled": False, "specialists": [], "schedules": {"source_status": "unavailable", "items": []}}
+        return {"enabled": True, "specialists": active_store.hq_specialists(oid, hq.config.telemetry_repo),
+                "schedules": hq.schedules()}
+
+    @app.get("/api/hq/intake-options")
+    def hq_options(request: Request) -> dict[str, Any]:
+        _, _, oid = _current_actor(request)
+        if not _hq_enabled(oid):
+            return {"enabled": False, "sprints": [], "owners": []}
+        _require_hq_founder(request, oid)
+        try:
+            return {"enabled": True, "sprints": hq.sprints(), "owners": sorted(hq.config.owners)}
+        except HQError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from None
 
     @app.post("/api/orgs")
     async def create_org_endpoint(request: Request) -> dict[str, Any]:
@@ -521,6 +624,7 @@ def create_app(
         if active_store is None:
             raise HTTPException(status_code=404, detail="UI approvals are only enabled in server mode")
         role, oid = _require_admin(request)
+        _require_hq_founder(request, oid)
         dev_id, _, _ = _current_actor(request)
         body = await request.json()
         repo_id = str((body or {}).get("repo_id") or "").strip()
@@ -528,6 +632,8 @@ def create_app(
         action = str((body or {}).get("action") or "").strip()
         reason = str((body or {}).get("reason") or "").strip()
         merge = bool((body or {}).get("merge", False))
+        if _hq_enabled(oid) and merge:
+            raise HTTPException(status_code=403, detail="HQ Console cannot merge; reviewed owner release is separate")
         if not repo_id or not task_id or action not in {"approve", "request_changes"}:
             raise HTTPException(status_code=400, detail="repo_id, task_id, and action (approve|request_changes) required")
 
@@ -571,12 +677,13 @@ def create_app(
             reason=reason,
             github_status=gh_status,
         )
-        send_via_sendrin(
-            f"{task_id} ({repo_id}): {action}",
-            f"Actor: {dev_id} ({role}) | GitHub: {gh_status}" + (f" | {reason}" if reason else ""),
-            "info",
-            idempotency_key=f"approval-{audit['audit_id']}",
-        )
+        if not _hq_enabled(oid):
+            send_via_sendrin(
+                f"{task_id} ({repo_id}): {action}",
+                f"Actor: {dev_id} ({role}) | GitHub: {gh_status}" + (f" | {reason}" if reason else ""),
+                "info",
+                idempotency_key=f"approval-{audit['audit_id']}",
+            )
         return {"status": "ok", "audit": audit}
 
     # ---- CEO Feature Inbox Queue (UI + Agent Pickup) ----
@@ -590,7 +697,7 @@ def create_app(
         if active_store is None:
             raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
         _, _, oid = _current_actor(request)
-        return {"items": active_store.list_inbox_items(org_id=oid, repo_id=repo, status=status)}
+        return {"items": [_hq_item(i) for i in active_store.list_inbox_items(org_id=oid, repo_id=repo, status=status)]}
 
     @app.post("/api/inbox")
     async def create_inbox_ui(request: Request) -> dict[str, Any]:
@@ -612,15 +719,32 @@ def create_app(
         proj = next((p for p in active_store.list_projects(org_id=oid) if p["repo_id"] == repo_id), None)
         if not proj:
             raise HTTPException(status_code=404, detail="Project not found in active workspace")
+        if _hq_enabled(oid):
+            _require_hq_founder(request, oid)
+            request_id = str((body or {}).get("request_id") or "")
+            placement = str((body or {}).get("placement") or "")
+            sprint_id = str((body or {}).get("sprint_id") or "")
+            owner = str((body or {}).get("owner") or "")
+            if ((body or {}).get("internal_only") is not True or len(title) > 255 or len(requirement) > 10000
+                    or not re.fullmatch(r"[a-fA-F0-9-]{16,64}", request_id)
+                    or placement not in {"backlog", "current", "future"}
+                    or (placement == "backlog" and sprint_id)
+                    or (placement != "backlog" and not sprint_id.isdecimal())
+                    or owner not in hq.config.owners):
+                raise HTTPException(status_code=400, detail="HQ requires internal-work confirmation, request ID, placement, selected sprint and authorized owner")
+            try:
+                item = active_store.create_hq_inbox(org_id=oid, request_id=request_id, repo_id=repo_id,
+                    title=title, requirement=requirement, priority=priority, created_by=dev_id,
+                    placement=placement, sprint_id=sprint_id, owner=owner)
+            except ValueError as e:
+                raise HTTPException(status_code=409, detail=str(e)) from None
+            # Registration involves external bounded HTTP calls; keep the async server responsive.
+            item = await asyncio.to_thread(_register_hq, item, dev_id)
+            return {"status": "ok", "item": _hq_item(item)}
         item = active_store.create_inbox_item(
-            org_id=oid,
-            repo_id=repo_id,
-            title=title,
-            requirement=requirement,
-            priority=priority,
-            created_by=dev_id,
+            org_id=oid, repo_id=repo_id, title=title, requirement=requirement, priority=priority, created_by=dev_id,
         )
-        return {"status": "ok", "item": item}
+        return {"status": "ok", "item": _hq_item(item)}
 
     @app.post("/api/inbox/{inbox_id}/reply")
     async def reply_inbox_ui(inbox_id: str, request: Request) -> dict[str, Any]:
@@ -629,13 +753,20 @@ def create_app(
         _, oid = _require_admin(request)
         dev_id, _, _ = _current_actor(request)
         body = await request.json()
+        _require_hq_founder(request, oid)
         note = str((body or {}).get("note") or "").strip()
         if not note:
             raise HTTPException(status_code=400, detail="note is required")
+        existing = active_store.get_inbox_item(inbox_id, org_id=oid)
+        if existing and active_store.hq_meta(existing) and not _hq_enabled(oid):
+            raise HTTPException(status_code=409, detail="HQ integration unavailable; registered task blocked")
+        if _hq_enabled(oid):
+            if not existing or not existing["claimed_by"] or not hq.eligible(existing, active_store.hq_meta(existing)):
+                raise HTTPException(status_code=409, detail="HQ task not claimed and currently eligible")
         item = active_store.update_inbox_status(inbox_id, org_id=oid, status="in_progress", note=f"CEO reply: {note}", role="admin", actor=dev_id)
         if not item:
             raise HTTPException(status_code=404, detail="Inbox item not found")
-        return {"status": "ok", "item": item}
+        return {"status": "ok", "item": _hq_item(item)}
 
     @app.post("/api/inbox/{inbox_id}/requeue")
     async def requeue_inbox_ui(inbox_id: str, request: Request) -> dict[str, Any]:
@@ -643,10 +774,23 @@ def create_app(
             raise HTTPException(status_code=404, detail="Inbox is only enabled in server mode")
         _, oid = _require_admin(request)
         dev_id, _, _ = _current_actor(request)
+        _require_hq_founder(request, oid)
+        existing = active_store.get_inbox_item(inbox_id, org_id=oid)
+        if existing and active_store.hq_meta(existing) and not _hq_enabled(oid):
+            raise HTTPException(status_code=409, detail="HQ integration unavailable; registered task blocked")
+        if _hq_enabled(oid):
+            if not existing:
+                raise HTTPException(status_code=404, detail="Inbox item not found")
+            if not active_store.hq_meta(existing):
+                raise HTTPException(status_code=409, detail="Legacy unregistered task cannot enter HQ dispatch")
+            if existing["claimed_by"]:
+                raise HTTPException(status_code=409, detail="Claimed HQ item requires explicit reconciliation; cannot requeue automatically")
+            item = await asyncio.to_thread(_register_hq, existing, dev_id)
+            return {"status": "ok", "item": _hq_item(item)}
         item = active_store.requeue_inbox_item(inbox_id, org_id=oid, actor=dev_id)
         if not item:
             raise HTTPException(status_code=404, detail="Inbox item not found")
-        return {"status": "ok", "item": item}
+        return {"status": "ok", "item": _hq_item(item)}
 
     @app.get("/api/inbox/{inbox_id}/events")
     def list_inbox_events_ui(inbox_id: str, request: Request) -> dict[str, Any]:
@@ -662,7 +806,14 @@ def create_app(
         token = active_store.authenticate_ingest_token(_bearer_token(request))
         if token is None:
             raise HTTPException(status_code=401, detail="Invalid or revoked ingest token")
-        items = active_store.list_inbox_items(org_id=token.org_id, repo_id=token.repo_id, status=status)
+        rows = active_store.list_inbox_items(org_id=token.org_id, repo_id=token.repo_id, status=status)
+        # An HQ runner may only resume/report its own existing claim. A repo token
+        # from another developer cannot verify copied local feature state.
+        if _hq_enabled(token.org_id):
+            rows = [i for i in rows if i["status"] == "queued" or i["claimed_by"] == token.developer_id]
+        items = [_hq_item(i, fresh=True) for i in rows]
+        if status == "queued":
+            items = [i for i in items if "hq_registration" not in i or i["hq_registration"]["dispatch_allowed"] is True]
         return {"repo_id": token.repo_id, "items": items}
 
     @app.post("/api/v1/inbox/{inbox_id}/claim")
@@ -675,10 +826,13 @@ def create_app(
         existing = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
         if not existing or existing["repo_id"] != token.repo_id:
             raise HTTPException(status_code=404, detail="Inbox item not found for this repo")
+        meta = active_store.hq_meta(existing)
+        if (_hq_enabled(token.org_id) or meta) and (not _hq_enabled(token.org_id) or not hq.eligible(existing, meta)):
+            raise HTTPException(status_code=409, detail="HQ task registration or current-sprint readiness not verified")
         claimed = active_store.claim_inbox_item(inbox_id, org_id=token.org_id, repo_id=token.repo_id, claimed_by=token.developer_id)
         if not claimed:
             raise HTTPException(status_code=409, detail="Inbox item already claimed")
-        return {"status": "ok", "item": claimed}
+        return {"status": "ok", "item": _hq_item(claimed, fresh=True)}
 
     @app.post("/api/v1/inbox/{inbox_id}/status")
     async def update_inbox_agent(inbox_id: str, request: Request) -> dict[str, Any]:
@@ -691,6 +845,14 @@ def create_app(
         new_status = str((body or {}).get("status") or "").strip()
         note = str((body or {}).get("note") or (body or {}).get("reason") or "").strip()
         role = str((body or {}).get("role") or "agent").strip()
+        current = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
+        if current and active_store.hq_meta(current) and not _hq_enabled(token.org_id):
+            raise HTTPException(status_code=409, detail="HQ integration unavailable; registered task blocked")
+        if _hq_enabled(token.org_id):
+            if not current or current["repo_id"] != token.repo_id or current["claimed_by"] != token.developer_id:
+                raise HTTPException(status_code=403, detail="Only the authenticated claimant can report HQ task progress")
+            if new_status == "queued":
+                raise HTTPException(status_code=403, detail="Agent cannot requeue or authorize HQ dispatch")
         if new_status in {"rejected", "needs_info"} and not note:
             raise HTTPException(status_code=400, detail="note/reason is required for rejected or needs_info")
         try:
@@ -707,14 +869,20 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail="Inbox item not found for this repo")
-        if new_status in {"rejected", "needs_info", "done"}:
+        if _hq_enabled(token.org_id):
+            active_meta = active_store.hq_meta(updated)
+            active_meta["feedback_status"] = "pending"
+            active_store.save_hq_meta(inbox_id, token.org_id, active_meta)
+            updated = active_store.get_inbox_item(inbox_id, org_id=token.org_id) or updated
+            updated = await asyncio.to_thread(_sync_hq_progress, updated)
+        if not _hq_enabled(token.org_id) and new_status in {"rejected", "needs_info", "done"}:
             send_via_sendrin(
                 f"Inbox {updated['title']} ({token.repo_id}): {new_status}",
                 f"By {role} ({token.developer_id}): {note or 'Completed'}",
                 "warning" if new_status in {"rejected", "needs_info"} else "info",
                 idempotency_key=f"inbox-{inbox_id}-{new_status}",
             )
-        return {"status": "ok", "item": updated}
+        return {"status": "ok", "item": _hq_item(updated, fresh=True)}
 
     @app.get("/api/tokens")
     def list_tokens(request: Request) -> dict[str, Any]:

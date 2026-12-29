@@ -4,6 +4,7 @@ import { apiGet, apiPost } from "../api";
 import {
   EventItem,
   GitHubStatus,
+  HQIntakeOptions,
   InboxItem,
   MistakeItem,
   ProjectInfo,
@@ -237,7 +238,7 @@ export const CeoRequestModal: React.FC<{
   open: boolean;
   projects: ProjectInfo[];
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (message?: string) => void;
 }> = ({ open, projects, onClose, onCreated }) => {
   const [repoId, setRepoId] = useState(projects[0]?.repo_id || "sendrin");
   const [title, setTitle] = useState("");
@@ -245,6 +246,26 @@ export const CeoRequestModal: React.FC<{
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
+  const [hqOptions, setHqOptions] = useState<HQIntakeOptions | null>(null);
+  const [hqLoading, setHqLoading] = useState(false);
+  const [placement, setPlacement] = useState<"backlog" | "current" | "future">("backlog");
+  const [sprintId, setSprintId] = useState("");
+  const [owner, setOwner] = useState("");
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [internalOnly, setInternalOnly] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancel = false;
+    setHqLoading(true);
+    setHqOptions(null);
+    setErr("");
+    apiGet<HQIntakeOptions>("/api/hq/intake-options")
+      .then((opts) => { if (!cancel) { setHqOptions(opts); setOwner(opts.owners[0] || ""); } })
+      .catch((e) => { if (!cancel) setErr(e instanceof Error ? e.message : "HQ intake options unavailable"); })
+      .finally(() => { if (!cancel) setHqLoading(false); });
+    return () => { cancel = true; };
+  }, [open]);
 
   useEffect(() => {
     if (projects.length > 0 && !projects.some((p) => p.repo_id === repoId)) {
@@ -256,19 +277,31 @@ export const CeoRequestModal: React.FC<{
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || !description.trim() || !hqOptions || hqLoading) return;
+    if (hqOptions.enabled && (!internalOnly || !owner || (placement !== "backlog" && !sprintId))) return;
     setSaving(true);
     setErr("");
     try {
-      await apiPost("/api/inbox", {
+      const result = await apiPost<{item: InboxItem}>("/api/inbox", {
         repo_id: repoId,
         title: title.trim(),
         requirement: description.trim(),
         priority,
-      });
+        ...(hqOptions.enabled ? { request_id: requestId, placement, sprint_id: sprintId, owner, internal_only: internalOnly } : {}),
+      }, hqOptions.enabled ? 120000 : 15000);
+      const item = result.item;
+      if (item.hq_registration && item.hq_registration.registration_status === "failed") {
+        onCreated("Registration blocked; nothing dispatched");
+        setErr(item.status_note || "Registration failed. Retry with the same request.");
+        return;
+      }
       setTitle("");
       setDescription("");
-      onCreated();
+      setRequestId(crypto.randomUUID());
+      setPlacement("backlog");
+      setSprintId("");
+      setInternalOnly(false);
+      onCreated(item.status === "queued" ? "Task queued for AgentKit pickup" : "Task registered and parked");
       onClose();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Failed to create request");
@@ -329,6 +362,42 @@ export const CeoRequestModal: React.FC<{
           </select>
         </div>
 
+        {hqLoading && <div className="pill mono">Loading authorized HQ sprint options…</div>}
+        {hqOptions?.enabled && (
+          <>
+            <div>
+              <label className="field-label mono">HQ PLACEMENT</label>
+              <select className="select-ctrl" style={{width: "100%"}} value={placement}
+                onChange={(e) => { setPlacement(e.target.value as typeof placement); setSprintId(""); }}>
+                <option value="backlog">Backlog — register, do not dispatch</option>
+                <option value="current">Current sprint — eligible for dispatch</option>
+                <option value="future">Future sprint — register, do not dispatch</option>
+              </select>
+            </div>
+            {placement !== "backlog" && <div>
+              <label className="field-label mono">JIRA SPRINT</label>
+              <select required className="select-ctrl" style={{width:"100%"}} value={sprintId}
+                onChange={(e) => setSprintId(e.target.value)}>
+                <option value="">Select an eligible sprint…</option>
+                {hqOptions.sprints.filter((s) => s.state === (placement === "current" ? "active" : "future"))
+                  .map((s) => <option value={s.id} key={s.id}>{s.name}</option>)}
+              </select>
+            </div>}
+            <div>
+              <label className="field-label mono">HQ TASK OWNER</label>
+              <select required className="select-ctrl" style={{width:"100%"}} value={owner}
+                onChange={(e) => setOwner(e.target.value)}>
+                {hqOptions.owners.map((name) => <option value={name} key={name}>{name}</option>)}
+              </select>
+            </div>
+            <label className="page-head-sub" style={{display:"flex", alignItems:"center", gap:8}}>
+              <input required type="checkbox" checked={internalOnly} onChange={(e) => setInternalOnly(e.target.checked)} />
+              I authorize internal work only. Restricted actions require separate founder approval.
+            </label>
+            <p className="page-head-sub">Jira and the matching Tasks row must be verified before any eligible current-sprint agent work.</p>
+          </>
+        )}
+
         <div>
           <label className="field-label mono">ACCEPTANCE CRITERIA</label>
           <textarea
@@ -347,8 +416,8 @@ export const CeoRequestModal: React.FC<{
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? "Queuing..." : "Queue for Agent Pickup →"}
+          <button type="submit" className="btn btn-primary" disabled={saving || hqLoading || !hqOptions || (hqOptions.enabled && (!internalOnly || !owner || (placement !== "backlog" && !sprintId)))}>
+            {saving ? "Verifying registration…" : hqOptions?.enabled ? "Register HQ task →" : "Queue for Agent Pickup →"}
           </button>
         </div>
       </form>
@@ -614,8 +683,8 @@ export const InboxDrawer: React.FC<{
     setBusy(true);
     setErr("");
     try {
-      await apiPost(`/api/inbox/${encodeURIComponent(item.inbox_id)}/requeue`, {});
-      onUpdated("Requirement requeued for agent pickup");
+      const result = await apiPost<{item: InboxItem}>(`/api/inbox/${encodeURIComponent(item.inbox_id)}/requeue`, {}, item.hq_registration ? 120000 : 15000);
+      onUpdated(result.item.status === "queued" ? "Requirement queued for agent pickup" : (result.item.status_note || "Requirement parked"));
       onClose();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Failed to requeue");
@@ -656,6 +725,19 @@ export const InboxDrawer: React.FC<{
           {item.claimed_by && <span className="pill mono">Claimed: {item.claimed_by}</span>}
         </div>
 
+        {item.hq_registration && (
+          <div className="panel" style={{padding: 12}}>
+            <div className="field-label mono">HQ REGISTRATION · {item.hq_registration.registration_status}</div>
+            <div className="list-row-sub">
+              Jira: {item.hq_registration.jira_key || "not verified"} · Tasks: {item.hq_registration.task_id || "not verified"}
+            </div>
+            <div className="list-row-sub">Placement: {item.hq_registration.placement || "not set"} · Sprint: {item.hq_registration.sprint_id || "—"}</div>
+            <div className="list-row-sub">HQ progress feedback: {item.hq_feedback_status || "not reported"}; human acceptance still required.</div>
+            <span className={`pill mono ${item.hq_registration.dispatch_allowed ? "pill-green" : "pill-amber"}`}>
+              {item.hq_registration.dispatch_allowed ? "Eligible at last registration check" : "Dispatch blocked or parked"}
+            </span>
+          </div>
+        )}
         {item.status_note && (
           <div
             className="panel"

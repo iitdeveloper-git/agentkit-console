@@ -36,6 +36,7 @@ import {
 import {
   EventItem,
   GitHubStatus,
+  HQOverview,
   InboxItem,
   MeData,
   MistakeItem,
@@ -53,6 +54,7 @@ const NAV_ITEMS: { id: PageId; label: string; Icon: React.ComponentType<{ size?:
   { id: "quality", label: "Quality & Audits", Icon: ShieldAlert },
   { id: "activity", label: "Activity Log", Icon: Activity },
   { id: "projects", label: "Projects", Icon: FolderGit2 },
+  { id: "hq", label: "HQ & Schedules", Icon: Bot },
 ];
 
 export function App() {
@@ -72,6 +74,7 @@ export function App() {
 
   const [me, setMe] = useState<MeData | null>(null);
   const [ghStatus, setGhStatus] = useState<GitHubStatus | null>(null);
+  const [hqOverview, setHqOverview] = useState<HQOverview | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [scorecardData, setScorecardData] = useState<ScorecardResponse | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
@@ -132,7 +135,7 @@ export function App() {
     const evParams = new URLSearchParams({ limit: "1000" });
     if (selectedRepo) evParams.set("repo", selectedRepo);
     if (includeHooks) evParams.set("include_hooks", "true");
-    const [ov, sc, tk, inb, ev, mk, meRes, gh] = await Promise.all([
+    const [ov, sc, tk, inb, ev, mk, meRes, gh, hq] = await Promise.all([
       apiGet<OverviewData>(`/api/overview${q}`).catch(() => null),
       apiGet<ScorecardResponse>(`/api/scorecard${q}`).catch(() => null),
       apiGet<{ tasks: TaskItem[] }>(`/api/tasks${q}`).catch(() => ({ tasks: [] })),
@@ -143,6 +146,7 @@ export function App() {
       apiGet<{ mistakes: MistakeItem[] }>(`/api/mistakes${q}`).catch(() => ({ mistakes: [] })),
       apiGet<MeData>("/api/me").catch(() => null),
       apiGet<GitHubStatus>("/api/github/status").catch(() => null),
+      apiGet<HQOverview>("/api/hq").catch(() => null),
     ]);
     if (ov) setOverview(ov);
     if (sc) setScorecardData(sc);
@@ -152,6 +156,7 @@ export function App() {
     setMistakes(mk.mistakes || []);
     if (meRes) setMe(meRes);
     if (gh) setGhStatus(gh);
+    setHqOverview(hq);
     setLoading(false);
   }, [selectedRepo, includeHooks]);
 
@@ -310,7 +315,7 @@ export function App() {
         </button>
 
         <nav className="nav-list">
-          {NAV_ITEMS.map(({ id, label, Icon }) => {
+          {NAV_ITEMS.filter(({ id }) => id !== "hq" || hqOverview?.enabled).map(({ id, label, Icon }) => {
             const count =
               id === "agents"
                 ? scorecard.length
@@ -1185,6 +1190,43 @@ export function App() {
           </div>
         )}
 
+        {page === "hq" && hqOverview?.enabled && (
+          <div className="page-body">
+            <div className="page-head"><div>
+              <h1 className="page-head-title">HQ & Schedules</h1>
+              <p className="page-head-sub">Company expert profiles and read-only scheduler monitoring. Engineering agents remain in the Agents view.</p>
+            </div></div>
+            <section className="panel">
+              <h2 className="panel-title">Company specialists</h2>
+              <p className="page-head-sub">Configured profiles are not independently running processes. Only received, authorized telemetry counts as observed activity.</p>
+              <div className="agent-grid">{hqOverview.specialists.map((s) => (
+                <div className="agent-card" key={s.id}>
+                  <div className="agent-card-top"><strong>{s.label}</strong><span className="pill mono">{s.configured ? "Configured" : "Not configured"}</span></div>
+                  <div className="agent-meta-row"><span className={`pill mono ${s.activity === "observed" ? "pill-green" : "pill-amber"}`}>
+                    {s.activity === "observed" ? "Observed" : s.activity === "stale" ? "Stale" : "Activity unknown"}</span></div>
+                  <div className="list-row-sub">Last observed: {s.last_observed || "—"}</div>
+                  <div className="list-row-sub">Reported task: {s.task_id || "—"}</div>
+                </div>
+              ))}</div>
+            </section>
+            <section className="panel">
+              <h2 className="panel-title">Schedules &amp; automations</h2>
+              <p className="page-head-sub">{hqOverview.schedules.source || "Source unavailable"}</p>
+              <div className="list-stack">{hqOverview.schedules.items.length === 0 ? <div className="list-row">{
+                hqOverview.schedules.source_status === "observed" ? "No schedules returned by source" : "Schedule status unknown — no verified data"} </div> :
+                hqOverview.schedules.items.map((schedule, index) => (
+                  <div className="list-row" key={schedule.id || index}>
+                    <div><strong>{schedule.name || schedule.id || "Unnamed schedule"}</strong>
+                      <div className="list-row-sub">{schedule.source || "Unknown source"} · {schedule.state || "Unknown state"}</div>
+                      <div className="list-row-sub">Next: {schedule.next_run || "unknown"} · Last: {schedule.last_run || "unknown"}</div></div>
+                    <span className="pill mono">{schedule.last_result || "Unknown result"}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
         {/* PROJECTS PAGE */}
         {page === "projects" && (
           <div className="page-body">
@@ -1238,9 +1280,9 @@ export function App() {
         open={ceoModalOpen}
         projects={projects}
         onClose={() => setCeoModalOpen(false)}
-        onCreated={() => {
+        onCreated={(msg) => {
           refreshAll();
-          showToast("CEO requirement queued for agent pickup");
+          showToast(msg || "Requirement saved");
         }}
       />
       <WorkspaceDrawer
