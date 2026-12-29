@@ -1,0 +1,182 @@
+name: Deploy Production
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '!v*.*.*-*'
+      - '!*rc*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Production release tag (e.g. v0.3.1)'
+        required: true
+        type: string
+      skip_build:
+        description: 'Skip build and deploy an existing GHCR image tag (for rollback/redeploy)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agentkit-console-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Verify Deploy Actor
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce owner actor
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [ "$ACTOR" != "ravikant1918" ] || [ "$TRIGGERING_ACTOR" != "ravikant1918" ]; then
+            echo "::error::Only ravikant1918 may trigger production deployments (actor=${ACTOR}, triggering_actor=${TRIGGERING_ACTOR})."
+            exit 1
+          fi
+
+  resolve-source:
+    name: Resolve & Validate Release Tag
+    needs: [authorize]
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      skip_build: ${{ steps.resolve.outputs.skip_build }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag and commit match
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_SKIP_BUILD: ${{ github.event.inputs.skip_build }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            SKIP_BUILD="${INPUT_SKIP_BUILD:-false}"
+          else
+            TAG="$REF_NAME"
+            SKIP_BUILD="false"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid production release tag '${TAG}'. Expected strict SemVer format vX.Y.Z."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$SKIP_BUILD" != "true" ]; then
+            if ! TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
+              echo "::error::Tag '${TAG}' does not exist. Create the tag first, or enable skip_build for an existing GHCR tag."
+              exit 1
+            fi
+            if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+              echo "::error::Selected ref (${GITHUB_SHA}) does not match tag '${TAG}' (${TAG_COMMIT}). Re-run workflow from tag '${TAG}' so docker-build.yml@v1 builds the right commit."
+              exit 1
+            fi
+          fi
+
+          if [ "$SKIP_BUILD" != "true" ]; then
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Commit ${GITHUB_SHA} for tag '${TAG}' is not reachable from origin/main."
+              exit 1
+            fi
+          fi
+
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "skip_build=${SKIP_BUILD}" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Run pytest Gate
+    needs: [resolve-source]
+    if: needs.resolve-source.outputs.skip_build != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: Run test suite
+        run: pytest -q
+
+  build-and-push:
+    name: Build & Push Image (DeployKit)
+    needs: [resolve-source, test]
+    if: needs.resolve-source.outputs.skip_build != 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: iitdeveloper-git/deploykit/.github/workflows/docker-build.yml@v1
+    with:
+      image-name: 'ghcr.io/iitdeveloper-git/agentkit-console'
+      dockerfile: './Dockerfile'
+      context: '.'
+      push: true
+      registry: 'ghcr.io'
+      platforms: 'linux/amd64'
+      tags: |
+        ghcr.io/iitdeveloper-git/agentkit-console:${{ needs.resolve-source.outputs.release_tag }}
+        ghcr.io/iitdeveloper-git/agentkit-console:latest
+    secrets:
+      REGISTRY_USERNAME: ${{ github.actor }}
+      REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy:
+    name: Deploy to OVH VPS (DeployKit)
+    needs: [resolve-source, test, build-and-push]
+    if: |
+      !cancelled() &&
+      needs.resolve-source.result == 'success' &&
+      (needs.resolve-source.outputs.skip_build == 'true' ||
+       (needs.test.result == 'success' && needs.build-and-push.result == 'success'))
+    uses: iitdeveloper-git/deploykit/.github/workflows/deploy-ssh-docker.yml@v1
+    with:
+      environment: 'Production'
+      environment-url: 'https://agentkit.iitdeveloper.com'
+      service-name: 'agentkit-console'
+      compose-file: 'compose.prod.yaml'
+      compose-directory: '/opt/agentkit-console'
+      image-tag: ${{ needs.resolve-source.outputs.release_tag }}
+      health-check-url: 'https://agentkit.iitdeveloper.com/api/health'
+      health-check-retries: 10
+      health-check-delay: 5
+      rollback-on-failure: true
+    secrets:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+
+  notify:
+    name: Notify Deployment Status (DeployKit)
+    needs: [authorize, resolve-source, test, build-and-push, deploy]
+    if: always() && needs.authorize.result == 'success'
+    uses: iitdeveloper-git/deploykit/.github/workflows/notify.yml@v1
+    with:
+      channel: 'telegram'
+      app_name: 'AgentKit Console'
+      environment: 'Production'
+      status: ${{ needs.deploy.result == 'success' && 'success' || (needs.deploy.result == 'cancelled' && 'cancelled' || 'failure') }}
+      release_tag: ${{ needs.resolve-source.outputs.release_tag }}
+      app_url: 'https://agentkit.iitdeveloper.com'
+      fail-on-error: false
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

@@ -1,6 +1,6 @@
 services:
   agentkit-console:
-    build: .
+    image: ghcr.io/iitdeveloper-git/agentkit-console:${IMAGE_TAG:?IMAGE_TAG must be set}
     container_name: agentkit-console
     restart: unless-stopped
     env_file:
