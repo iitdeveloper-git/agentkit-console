@@ -99,19 +99,29 @@ jobs:
           echo "skip_build=${SKIP_BUILD}" >> "$GITHUB_OUTPUT"
 
   test:
-    name: Run pytest Gate
+    name: Run Backend & Frontend Gates
     needs: [resolve-source]
     if: needs.resolve-source.outputs.skip_build != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install dependencies
+      - name: Install backend dependencies
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
-      - name: Run test suite
+      - name: Run backend test suite
         run: pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend & run UI smoke test
+        working-directory: frontend
+        run: npm ci && npm run test:hq
 
   build-and-push:
     name: Build & Push Image (DeployKit)
