@@ -31,3 +31,64 @@ HQ & Schedules shows five configured company specialist profiles, separate from 
 - This connector registers/resolves existing configured HQ records; it does not create a new tracker or overwrite the established approval register.
 
 Tests: backend synthetic mocked Jira/Sheets, claim/ownership, current/future/backlog, ambiguous writes, permission failures, preserved formula fields, external metadata feedback, and standalone regression suite. Run `pytest -q` and `cd frontend && npm ci && npm run test:hq`. The latter executes the built React UI with JSDOM and synthetic API data; real-browser layout and live credential permission smoke remain deployment gates.
+
+## Receiving-agent registration (opt-in)
+
+Set `HQ_REGISTRATION_MODE=agent` with `HQ_WORKSPACE_ID`, `HQ_FOUNDER_EMAIL` and
+`HQ_AGENT_OWNERS_JSON={"Example Name":"member@example.test"}`. The mapping key is
+the exact HQ Tasks owner label; value is the authenticated Console token developer
+identity. This is an alternative to direct mode, not a fallback. The Console
+application needs **no central Jira or Google Sheets credential** in this mode.
+The direct-mode deployment template may still require a Google service-account
+mount; the deployment maintainer must make that mount optional and review the
+configuration before activating agent mode. Do not deploy with dummy credentials.
+
+The founder creates an internal-only request with a stable request ID and assigned
+owner. For current sprint the receiving AI resolves the active sprint; for future
+sprint the founder supplies a numeric Jira sprint ID. Backlog has no sprint ID.
+The Console stores `needs_info` as registration-only pending, never a legacy queue
+entry. A registration lease is scoped to workspace, repository, assigned developer,
+and the exact ingest token; it expires shortly before a 30-minute durable workspace writer lock. Only one routed registration may write the shared Tasks register at a time. Stop writes before lease expiry; if timed out or partially written, reconcile by durable ID before further writes. A founder retry is allowed
+after a failed/blocked report or expired lease; the request ID remains stable.
+The receiving agent must use a locally configured trusted Jira/Sheets adapter that
+finds the durable request marker before writing, reconciles both records on retry,
+does not duplicate existing Jira issues or Tasks rows, and validates the actual
+owner, placement, current sprint and Ready/internal approval status. The receiver
+must revalidate against its own authorized Jira/Sheets connectors before each job,
+resume or continuation. Missing access or uncertain writes means stop and report
+failure, not execution. Console records authenticated receiving-agent evidence,
+**not independent server verification**. It never closes Jira, marks Tasks accepted,
+or issues founder approval based on a report.
+
+### Agent protocol (v1)
+
+Only compatible workers send `X-HQ-Capability: agent-registration-v1` together
+with their existing scoped ingest bearer authorization. Legacy clients receive
+no routed work and cannot claim or update it, regardless of mode changes.
+
+- `GET /api/v1/inbox/registration` returns assigned pending requests
+  (`items`), using the same top-level title, requirement, priority and repo fields
+  as the inbox. `hq_registration` includes `registration_mode`, stable
+  `request_id` (equal to `inbox_id`), owner, assigned developer, requested
+  placement and sprint. No credential or lease secret appears in lists.
+- `POST /api/v1/inbox/{id}/registration/claim` returns `item` and opaque
+  `lease_id`. No actual work is authorized by this lease.
+- `POST /api/v1/inbox/{id}/registration/report` accepts
+  `{lease_id,jira_key,task_id,placement,sprint_id,registration_status,ready,verified}`.
+  IDs and proposed placement must match the request, registered reports require
+  a verified Jira/Tasks pair, and failed reports can omit IDs. Both booleans
+  are literal JSON booleans. No arbitrary credential, URL, log or note belongs
+  in this report. The response identifies the receiving agent as evidence source.
+- `GET /api/v1/inbox?status=queued` is only a compatible view of recorded,
+  unclaimed, current-sprint, agent-reported Ready items; compatible
+  `POST /api/v1/inbox/{id}/claim` atomically claims one. It is still mandatory
+  for the worker to independently read its authorized Jira and Tasks data
+  before actual work. Backlog, future, failed, incomplete, legacy or mismatched
+  requests cannot dispatch. A future/backlog request is not automatically
+  promoted; a founder must make an explicit planning decision outside dispatch.
+- `GET /api/v1/inbox?status=in_progress` and existing status reporting are
+  claimant-only and capability-gated. Progress reported to Console is not a
+  substitute for the receiving AI updating HQ with its own access.
+- Deployment and actual connected-account tests, independent adversarial review,
+  and founder acceptance are separate prerequisites; synthetic tests do not
+  verify live permissions or credentials.

@@ -1219,11 +1219,15 @@ class ConsoleStore:
 
     def create_hq_inbox(self, *, org_id: str, request_id: str, repo_id: str,
                         title: str, requirement: str, priority: str, created_by: str,
-                        placement: str, sprint_id: str, owner: str) -> dict[str, Any]:
+                        placement: str, sprint_id: str, owner: str, registration_mode: str = "direct",
+                        assigned_developer: str = "") -> dict[str, Any]:
         # Deterministic request ID scoped to the authenticated workspace.
         inbox_id = "req_" + hashlib.sha256(f"{org_id}:{request_id}".encode()).hexdigest()[:32]
         meta = {"placement": placement, "sprint_id": sprint_id, "owner": owner,
                 "registration_status": "pending", "dispatch_allowed": False}
+        if registration_mode == "agent":
+            meta.update(registration_mode="agent", request_id=inbox_id, requested_sprint_id=sprint_id,
+                        assigned_developer=assigned_developer, evidence_source="receiving_agent")
         now = _now_iso()
         count = self._exec("""
             INSERT INTO feature_inbox
@@ -1239,8 +1243,8 @@ class ConsoleStore:
         actual = self.hq_meta(item)
         expected = (repo_id, title, requirement, priority, placement, sprint_id, owner)
         current = (item["repo_id"], item["title"], item["requirement"], item["priority"],
-                   actual.get("placement"), actual.get("sprint_id"), actual.get("owner"))
-        if current != expected:
+                   actual.get("placement"), actual.get("requested_sprint_id", actual.get("sprint_id")), actual.get("owner"))
+        if current != expected or actual.get("registration_mode", "direct") != registration_mode or (registration_mode == "agent" and actual.get("assigned_developer") != assigned_developer):
             raise ValueError("Request ID already used for a different task")
         if count:
             self._record_inbox_event(inbox_id, org_id, "", "needs_info", created_by, "admin", "Registration pending")
@@ -1265,6 +1269,11 @@ class ConsoleStore:
         """, (org_id, holder, expires, now))
         return bool(count)
 
+    def hq_lock_owned(self, org_id: str, holder: str) -> bool:
+        row = self._exec("SELECT holder, until_ts FROM hq_registration_locks WHERE org_id = ?",
+                         (org_id,), fetch="one")
+        return bool(row and row["holder"] == holder and row["until_ts"] > _now_iso())
+
     def hq_unlock(self, org_id: str, holder: str) -> None:
         self._exec("DELETE FROM hq_registration_locks WHERE org_id = ? AND holder = ?", (org_id, holder))
 
@@ -1286,6 +1295,24 @@ class ConsoleStore:
         if count:
             self._record_inbox_event(inbox_id, org_id, old["status"], status, actor, "admin", note)
         return self.get_inbox_item(inbox_id, org_id=org_id) or {}
+
+    def cas_agent_registration(self, item: dict[str, Any], meta: dict[str, Any], *,
+                               actor: str, status: str = "needs_info", note: str, actor_role: str = "agent") -> dict[str, Any] | None:
+        """Atomic compare-and-set of the exact previous metadata/claim state."""
+        now = _now_iso()
+        claimed = actor if status == "in_progress" else item["claimed_by"]
+        count = self._exec("""
+            UPDATE feature_inbox SET hq_meta_json = ?, status = ?, status_note = ?,
+                claimed_by = ?, claimed_at = ?, updated_by_role = ?, updated_at = ?
+            WHERE inbox_id = ? AND org_id = ? AND repo_id = ? AND status = ?
+                AND claimed_by = ? AND hq_meta_json = ?
+        """, (json.dumps(meta, sort_keys=True), status, note, claimed,
+              now if status == "in_progress" else item.get("claimed_at"), actor_role, now, item["inbox_id"],
+              item["org_id"], item["repo_id"], item["status"], item["claimed_by"], item["hq_meta_json"]))
+        if not count:
+            return None
+        self._record_inbox_event(item["inbox_id"], item["org_id"], item["status"], status, actor, actor_role, note)
+        return self.get_inbox_item(item["inbox_id"], org_id=item["org_id"])
 
     def hq_specialists(self, org_id: str, telemetry_repo: str) -> list[dict[str, Any]]:
         definitions = [("hq-operations","HQ / Operations"), ("marketing","Marketing"),

@@ -278,7 +278,7 @@ export const CeoRequestModal: React.FC<{
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !description.trim() || !hqOptions || hqLoading) return;
-    if (hqOptions.enabled && (!internalOnly || !owner || (placement !== "backlog" && !sprintId))) return;
+    if (hqOptions.enabled && (!internalOnly || !owner || (placement !== "backlog" && !sprintId && !(hqOptions.registration_mode === "agent" && placement === "current")))) return;
     setSaving(true);
     setErr("");
     try {
@@ -301,7 +301,7 @@ export const CeoRequestModal: React.FC<{
       setPlacement("backlog");
       setSprintId("");
       setInternalOnly(false);
-      onCreated(item.status === "queued" ? "Task queued for AgentKit pickup" : "Task registered and parked");
+      onCreated(item.hq_registration?.registration_mode === "agent" ? "Request routed — awaiting receiving-agent registration" : item.status === "queued" ? "Task queued for AgentKit pickup" : "Task registered and parked");
       onClose();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Failed to create request");
@@ -374,7 +374,7 @@ export const CeoRequestModal: React.FC<{
                 <option value="future">Future sprint — register, do not dispatch</option>
               </select>
             </div>
-            {placement !== "backlog" && <div>
+            {placement !== "backlog" && hqOptions.registration_mode !== "agent" && <div>
               <label className="field-label mono">JIRA SPRINT</label>
               <select required className="select-ctrl" style={{width:"100%"}} value={sprintId}
                 onChange={(e) => setSprintId(e.target.value)}>
@@ -383,6 +383,14 @@ export const CeoRequestModal: React.FC<{
                   .map((s) => <option value={s.id} key={s.id}>{s.name}</option>)}
               </select>
             </div>}
+            {hqOptions.registration_mode === "agent" && placement === "future" && <div>
+              <label className="field-label mono">FUTURE JIRA SPRINT ID</label>
+              <input required inputMode="numeric" pattern="[0-9]+" className="input-ctrl" value={sprintId}
+                onChange={(e) => setSprintId(e.target.value)} />
+              <p className="page-head-sub">Receiving AI verifies the selected future sprint.</p>
+            </div>}
+            {hqOptions.registration_mode === "agent" && placement === "current" &&
+              <p className="page-head-sub">Receiving AI resolves the active Jira sprint with its own access.</p>}
             <div>
               <label className="field-label mono">HQ TASK OWNER</label>
               <select required className="select-ctrl" style={{width:"100%"}} value={owner}
@@ -394,7 +402,7 @@ export const CeoRequestModal: React.FC<{
               <input required type="checkbox" checked={internalOnly} onChange={(e) => setInternalOnly(e.target.checked)} />
               I authorize internal work only. Restricted actions require separate founder approval.
             </label>
-            <p className="page-head-sub">Jira and the matching Tasks row must be verified before any eligible current-sprint agent work.</p>
+            <p className="page-head-sub">{hqOptions.registration_mode === "agent" ? "This routes the request only. Receiving AI registers Jira and Tasks, and rechecks readiness using its own authorized access. Console records evidence, not independent verification." : "Jira and the matching Tasks row must be verified before any eligible current-sprint agent work."}</p>
           </>
         )}
 
@@ -416,8 +424,8 @@ export const CeoRequestModal: React.FC<{
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving || hqLoading || !hqOptions || (hqOptions.enabled && (!internalOnly || !owner || (placement !== "backlog" && !sprintId)))}>
-            {saving ? "Verifying registration…" : hqOptions?.enabled ? "Register HQ task →" : "Queue for Agent Pickup →"}
+          <button type="submit" className="btn btn-primary" disabled={saving || hqLoading || !hqOptions || (hqOptions.enabled && (!internalOnly || !owner || (placement !== "backlog" && !sprintId && !(hqOptions.registration_mode === "agent" && placement === "current"))))}>
+            {saving ? "Saving request…" : hqOptions?.registration_mode === "agent" ? "Route for registration →" : hqOptions?.enabled ? "Register HQ task →" : "Queue for Agent Pickup →"}
           </button>
         </div>
       </form>
@@ -728,13 +736,14 @@ export const InboxDrawer: React.FC<{
         {item.hq_registration && (
           <div className="panel" style={{padding: 12}}>
             <div className="field-label mono">HQ REGISTRATION · {item.hq_registration.registration_status}</div>
+            {item.hq_registration.registration_mode === "agent" && <p className="page-head-sub">Receiving-agent evidence only — not independently verified by Console. Local verification required before every job.</p>}
             <div className="list-row-sub">
               Jira: {item.hq_registration.jira_key || "not verified"} · Tasks: {item.hq_registration.task_id || "not verified"}
             </div>
             <div className="list-row-sub">Placement: {item.hq_registration.placement || "not set"} · Sprint: {item.hq_registration.sprint_id || "—"}</div>
             <div className="list-row-sub">HQ progress feedback: {item.hq_feedback_status || "not reported"}; human acceptance still required.</div>
             <span className={`pill mono ${item.hq_registration.dispatch_allowed ? "pill-green" : "pill-amber"}`}>
-              {item.hq_registration.dispatch_allowed ? "Eligible at last registration check" : "Dispatch blocked or parked"}
+              {item.hq_registration.dispatch_allowed ? (item.hq_registration.registration_mode === "agent" ? "Agent reported ready; local recheck required" : "Eligible at last registration check") : "Dispatch blocked or parked"}
             </span>
           </div>
         )}

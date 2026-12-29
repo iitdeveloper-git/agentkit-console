@@ -45,16 +45,22 @@ class HQConfig:
     schedule_url: str = ""
     schedule_token: str = field(default="", repr=False)
     telemetry_repo: str = ""
+    registration_mode: str = "direct"
 
     def __post_init__(self) -> None:
-        _safe_https(self.jira_url)
+        if self.registration_mode not in {"direct", "agent"}:
+            raise ValueError("Unknown HQ registration mode")
+        if self.registration_mode == "direct":
+            _safe_https(self.jira_url)
         if self.schedule_url:
             _safe_https(self.schedule_url)
             if not self.schedule_token:
                 raise ValueError("HQ schedule endpoint requires a scoped token")
-        if not (self.org_id and self.founder_email and self.jira_user and self.jira_token and self.sheet_id and self.owners):
+        if not (self.org_id and self.founder_email and self.owners):
+            raise ValueError("HQ configuration incomplete")
+        if self.registration_mode == "direct" and not (self.jira_user and self.jira_token and self.sheet_id):
             raise ValueError("HQ configuration incomplete; no enabled workspace may start partially configured")
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", self.jira_project) or not self.jira_board.isdecimal():
+        if self.registration_mode == "direct" and (not re.fullmatch(r"[A-Z][A-Z0-9_]*", self.jira_project) or not self.jira_board.isdecimal()):
             raise ValueError("HQ Jira project or board invalid")
         if not (self.sheet_tab and 2 <= self.sheet_max_row <= 10000 and re.fullmatch(r"[A-Z]{1,2}", self.sheet_last_column)):
             raise ValueError("HQ sheet range invalid")
@@ -65,10 +71,13 @@ class HQConfig:
     def from_env(cls) -> "HQConfig | None":
         get = os.environ.get
         org = get("HQ_WORKSPACE_ID", "").strip()
+        mode = get("HQ_REGISTRATION_MODE", "direct").strip()
         if not org:
+            if mode == "agent":
+                raise RuntimeError("Agent HQ mode needs a workspace")
             return None
         try:
-            owners = json.loads(get("HQ_ASSIGNEES_JSON", "{}"))
+            owners = json.loads(get("HQ_AGENT_OWNERS_JSON" if mode == "agent" else "HQ_ASSIGNEES_JSON", "{}"))
             if not isinstance(owners, dict):
                 raise ValueError("HQ_ASSIGNEES_JSON must be an object")
             return cls(
@@ -80,7 +89,7 @@ class HQConfig:
                 sheet_last_column=get("HQ_SHEET_LAST_COLUMN", "AK"),
                 google_token=get("HQ_GOOGLE_ACCESS_TOKEN", ""), owners=owners,
                 schedule_url=get("HQ_SCHEDULES_URL", ""), schedule_token=get("HQ_SCHEDULES_TOKEN", ""),
-                telemetry_repo=get("HQ_TELEMETRY_REPO", ""),
+                telemetry_repo=get("HQ_TELEMETRY_REPO", ""), registration_mode=mode,
             )
         except (ValueError, TypeError, json.JSONDecodeError):
             raise RuntimeError("Invalid HQ connector configuration; refusing to enable workspace") from None
@@ -88,10 +97,17 @@ class HQConfig:
 
 def public_registration(data: dict[str, Any]) -> dict[str, Any]:
     """Only these fields reach agents; no owner account IDs or retry internals."""
-    return {k: data.get(k, v) for k, v in {
+    result = {k: data.get(k, v) for k, v in {
         "jira_key": "", "task_id": "", "placement": "", "sprint_id": "",
         "registration_status": "pending", "dispatch_allowed": False,
     }.items()}
+    if data.get("registration_mode") == "agent":
+        result.update({k: data.get(k, v) for k, v in {
+            "registration_mode":"agent", "request_id":"", "owner":"", "assigned_developer":"",
+            "evidence_source":"receiving_agent", "reported_ready":False, "reported_verified":False,
+            "reported_at":"", "requested_sprint_id":"",
+        }.items()})
+    return result
 
 
 def _column(n: int) -> str:

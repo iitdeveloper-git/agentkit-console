@@ -113,6 +113,11 @@ export interface ProjectInfo {
 }
 
 export interface HQRegistration {
+  registration_mode?: "agent" | "direct";
+  owner?: string;
+  evidence_source?: "receiving_agent";
+  reported_ready?: boolean;
+  reported_verified?: boolean;
   jira_key: string;
   task_id: string;
   placement: "" | "backlog" | "current" | "future";
@@ -122,6 +127,7 @@ export interface HQRegistration {
 }
 
 export interface HQIntakeOptions {
+  registration_mode?: "agent" | "direct";
   enabled: boolean;
   owners: string[];
   sprints: {id: string; name: string; state: "active" | "future"}[];
