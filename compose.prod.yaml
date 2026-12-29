@@ -5,6 +5,15 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/hq-sheets-sa.json
+    volumes:
+      - type: bind
+        source: ${HQ_GOOGLE_CREDENTIALS_FILE:?HQ_GOOGLE_CREDENTIALS_FILE must point to the dedicated Google SA JSON file}
+        target: /run/secrets/hq-sheets-sa.json
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:3045:3045"
     networks:
