@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import hashlib
 import os
 import re
 import secrets
@@ -278,6 +279,28 @@ def create_app(
     def _hq_enabled(oid: str) -> bool:
         return hq is not None and hq.config.org_id == oid
 
+    def _agent_hq(oid: str) -> bool:
+        return _hq_enabled(oid) and hq.config.registration_mode == "agent"
+
+    def _agent_capable(request: Request) -> bool:
+        return request.headers.get("x-hq-capability") == "agent-registration-v1"
+
+    def _routed_meta(item: dict[str, Any]) -> bool:
+        return active_store.hq_meta(item).get("registration_mode") == "agent"
+
+    def _reported_eligible(meta: dict[str, Any]) -> bool:
+        # This is only authenticated receiving-agent evidence, NOT a Jira/Sheets read.
+        return (meta.get("registration_status") == "registered"
+                and meta.get("placement") == "current" and meta.get("sprint_id")
+                and meta.get("jira_key") and meta.get("task_id")
+                and meta.get("reported_ready") is True and meta.get("reported_verified") is True)
+
+    def _agent_item(item: dict[str, Any], token, request: Request) -> bool:
+        return (_agent_hq(token.org_id) and _agent_capable(request)
+                and token.role in {"admin","member"} and _routed_meta(item) and item["repo_id"] == token.repo_id
+                and active_store.hq_meta(item).get("assigned_developer") == token.developer_id
+                and hq.config.owners.get(active_store.hq_meta(item).get("owner")) == token.developer_id)
+
     def _require_hq_founder(request: Request, oid: str) -> None:
         if not _hq_enabled(oid):
             return
@@ -292,6 +315,13 @@ def create_app(
         if _hq_enabled(item["org_id"]) or meta:
             if not _hq_enabled(item["org_id"]):
                 meta["dispatch_allowed"] = False
+            elif _routed_meta(item):
+                meta["dispatch_allowed"] = bool(_agent_hq(item["org_id"])
+                    and hq.config.owners.get(meta.get("owner")) == meta.get("assigned_developer")
+                    and _reported_eligible(meta)
+                    and (item["status"] == "in_progress" or (item["status"] == "needs_info" and not item["claimed_by"])))
+            elif _agent_hq(item["org_id"]):
+                meta["dispatch_allowed"] = False
             elif fresh:
                 meta["dispatch_allowed"] = hq.eligible(item, meta)
             result["hq_registration"] = public_registration(meta)
@@ -301,7 +331,7 @@ def create_app(
     def _register_hq(item: dict[str, Any], actor: str) -> dict[str, Any]:
         oid, iid = item["org_id"], item["inbox_id"]
         meta = active_store.hq_meta(item)
-        if not meta or hq is None:
+        if not meta or hq is None or _agent_hq(oid) or _routed_meta(item):
             raise HTTPException(status_code=409, detail="No HQ registration exists for this item")
         if item["status"] not in {"needs_info", "queued"} or item["claimed_by"]:
             return item
@@ -337,7 +367,7 @@ def create_app(
     def _sync_hq_progress(item: dict[str, Any]) -> dict[str, Any]:
         oid, iid = item["org_id"], item["inbox_id"]
         holder = secrets.token_hex(16)
-        if not _hq_enabled(oid) or not active_store.hq_lock(oid, holder):
+        if not _hq_enabled(oid) or _agent_hq(oid) or _routed_meta(item) or not active_store.hq_lock(oid, holder):
             return item
         try:
             current = active_store.get_inbox_item(iid, org_id=oid)
@@ -366,8 +396,10 @@ def create_app(
         if not _hq_enabled(oid):
             return {"enabled": False, "sprints": [], "owners": []}
         _require_hq_founder(request, oid)
+        if _agent_hq(oid):
+            return {"enabled": True, "registration_mode": "agent", "sprints": [], "owners": sorted(hq.config.owners)}
         try:
-            return {"enabled": True, "sprints": hq.sprints(), "owners": sorted(hq.config.owners)}
+            return {"enabled": True, "registration_mode": "direct", "sprints": hq.sprints(), "owners": sorted(hq.config.owners)}
         except HQError as e:
             raise HTTPException(status_code=503, detail=str(e)) from None
 
@@ -729,17 +761,21 @@ def create_app(
                     or not re.fullmatch(r"[a-fA-F0-9-]{16,64}", request_id)
                     or placement not in {"backlog", "current", "future"}
                     or (placement == "backlog" and sprint_id)
-                    or (placement != "backlog" and not sprint_id.isdecimal())
+                    or (sprint_id and (len(sprint_id)>32 or not sprint_id.isascii() or sprint_id == "0"))
+                    or (placement != "backlog" and not sprint_id.isdecimal() and not (_agent_hq(oid) and placement == "current" and not sprint_id))
                     or owner not in hq.config.owners):
                 raise HTTPException(status_code=400, detail="HQ requires internal-work confirmation, request ID, placement, selected sprint and authorized owner")
             try:
                 item = active_store.create_hq_inbox(org_id=oid, request_id=request_id, repo_id=repo_id,
                     title=title, requirement=requirement, priority=priority, created_by=dev_id,
-                    placement=placement, sprint_id=sprint_id, owner=owner)
+                    placement=placement, sprint_id=sprint_id, owner=owner,
+                    registration_mode=hq.config.registration_mode,
+                    assigned_developer=hq.config.owners[owner] if _agent_hq(oid) else "")
             except ValueError as e:
                 raise HTTPException(status_code=409, detail=str(e)) from None
             # Registration involves external bounded HTTP calls; keep the async server responsive.
-            item = await asyncio.to_thread(_register_hq, item, dev_id)
+            if not _agent_hq(oid):
+                item = await asyncio.to_thread(_register_hq, item, dev_id)
             return {"status": "ok", "item": _hq_item(item)}
         item = active_store.create_inbox_item(
             org_id=oid, repo_id=repo_id, title=title, requirement=requirement, priority=priority, created_by=dev_id,
@@ -760,8 +796,11 @@ def create_app(
         existing = active_store.get_inbox_item(inbox_id, org_id=oid)
         if existing and active_store.hq_meta(existing) and not _hq_enabled(oid):
             raise HTTPException(status_code=409, detail="HQ integration unavailable; registered task blocked")
-        if _hq_enabled(oid):
-            if not existing or not existing["claimed_by"] or not hq.eligible(existing, active_store.hq_meta(existing)):
+        if existing and _routed_meta(existing):
+            if not _agent_hq(oid) or not existing["claimed_by"] or not _reported_eligible(active_store.hq_meta(existing)):
+                raise HTTPException(status_code=409, detail="Routed task not claimed and reported ready")
+        elif _hq_enabled(oid):
+            if _agent_hq(oid) or not existing or not existing["claimed_by"] or not hq.eligible(existing, active_store.hq_meta(existing)):
                 raise HTTPException(status_code=409, detail="HQ task not claimed and currently eligible")
         item = active_store.update_inbox_status(inbox_id, org_id=oid, status="in_progress", note=f"CEO reply: {note}", role="admin", actor=dev_id)
         if not item:
@@ -785,7 +824,23 @@ def create_app(
                 raise HTTPException(status_code=409, detail="Legacy unregistered task cannot enter HQ dispatch")
             if existing["claimed_by"]:
                 raise HTTPException(status_code=409, detail="Claimed HQ item requires explicit reconciliation; cannot requeue automatically")
-            item = await asyncio.to_thread(_register_hq, existing, dev_id)
+            if _routed_meta(existing):
+                if not _agent_hq(oid):
+                    raise HTTPException(status_code=409, detail="Routed registration mode unavailable")
+                meta = active_store.hq_meta(existing)
+                if meta.get("lease_until", 0) > time.time():
+                    raise HTTPException(status_code=409, detail="Receiving agent registration lease is active")
+                meta.update(registration_status="pending", dispatch_allowed=False, reported_ready=False, reported_verified=False)
+                for key in ("lease_digest", "lease_token_id", "lease_until", "last_report_token_id",
+                            "last_report_lease_digest", "last_report_digest"):
+                    meta.pop(key, None)
+                item = active_store.cas_agent_registration(existing, meta, actor=dev_id, actor_role="admin", note="Registration retry requested by founder")
+                if not item:
+                    raise HTTPException(status_code=409, detail="Registration changed; retry")
+            elif _agent_hq(oid):
+                raise HTTPException(status_code=409, detail="Legacy request cannot enter routed mode")
+            else:
+                item = await asyncio.to_thread(_register_hq, existing, dev_id)
             return {"status": "ok", "item": _hq_item(item)}
         item = active_store.requeue_inbox_item(inbox_id, org_id=oid, actor=dev_id)
         if not item:
@@ -799,6 +854,174 @@ def create_app(
         _, _, oid = _current_actor(request)
         return {"events": active_store.list_inbox_events(inbox_id, org_id=oid)}
 
+    def _routed_token(request: Request):
+        if active_store is None:
+            raise HTTPException(status_code=404, detail="Inbox server mode required")
+        token = active_store.authenticate_ingest_token(_bearer_token(request))
+        if token is None:
+            raise HTTPException(status_code=401, detail="Invalid or revoked ingest token")
+        if not _agent_hq(token.org_id) or not _agent_capable(request):
+            raise HTTPException(status_code=409, detail="Compatible routed registration mode required")
+        if token.role not in {"admin", "member"}:
+            raise HTTPException(status_code=403, detail="Receiving agent must have a writable membership token")
+        return token
+
+    def _routed_existing(inbox_id: str, request: Request, token):
+        item = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
+        if not item or not _agent_item(item, token, request):
+            raise HTTPException(status_code=404, detail="Assigned routed request not found")
+        return item
+
+    @app.get("/api/v1/inbox/registration")
+    def list_registrations(request: Request):
+        token = _routed_token(request)
+        rows = active_store.list_inbox_items(org_id=token.org_id, repo_id=token.repo_id, status="needs_info")
+        items = []
+        for item in rows:
+            meta = active_store.hq_meta(item)
+            if (_agent_item(item, token, request) and not item["claimed_by"]
+                    and meta.get("registration_status") == "pending"
+                    and meta.get("lease_until", 0) <= time.time()):
+                items.append(_hq_item(item))
+        return {"repo_id": token.repo_id, "items": items}
+
+    @app.post("/api/v1/inbox/{inbox_id}/registration/claim")
+    def claim_registration(inbox_id: str, request: Request):
+        token = _routed_token(request)
+        item = _routed_existing(inbox_id, request, token)
+        meta = active_store.hq_meta(item)
+        if (item["status"] != "needs_info" or item["claimed_by"]
+                or meta.get("registration_status") != "pending"
+                or meta.get("lease_until", 0) > time.time()):
+            raise HTTPException(status_code=409, detail="Registration is already leased or recorded")
+        lease = "lease_" + secrets.token_urlsafe(32)
+        holder = hashlib.sha256(lease.encode()).hexdigest()
+        # Shared Tasks has no atomic row-allocation CAS. Keep one durable
+        # workspace registration writer through the external connector lease.
+        if not active_store.hq_lock(token.org_id, holder):
+            raise HTTPException(status_code=409, detail="Another workspace registration lease is active; retry later")
+        try:
+            # Advertise a slightly shorter lease than the underlying lock so
+            # a report cannot outlive the workspace writer lock.
+            meta.update(lease_digest=holder, lease_token_id=token.token_id,
+                        lease_until=time.time() + 1770)
+            updated = active_store.cas_agent_registration(item, meta, actor=token.developer_id,
+                                                           note="Registration-only lease; work not authorized")
+            if not updated:
+                raise HTTPException(status_code=409, detail="Registration already leased")
+        except Exception:
+            active_store.hq_unlock(token.org_id, holder)
+            raise
+        return {"status": "ok", "item": _hq_item(updated), "lease_id": lease}
+
+    @app.post("/api/v1/inbox/{inbox_id}/registration/report")
+    async def report_registration(inbox_id: str, request: Request):
+        token = _routed_token(request)
+        item = _routed_existing(inbox_id, request, token)
+        meta = active_store.hq_meta(item)
+        try:
+            raw = await request.body()
+            if len(raw) > 16384:
+                raise ValueError("Registration evidence too large")
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise HTTPException(status_code=400, detail="Malformed registration JSON") from None
+        if not isinstance(body, dict) or set(body) - {
+                "lease_id","registration_status","placement","sprint_id","jira_key","task_id","ready","verified"}:
+            raise HTTPException(status_code=400, detail="Registration evidence must contain only supported fields")
+        lease = body.get("lease_id")
+        state, placement, sprint = body.get("registration_status"), body.get("placement"), body.get("sprint_id", "")
+        jira, task = body.get("jira_key", ""), body.get("task_id", "")
+        ready, verified = body.get("ready"), body.get("verified")
+        if (not isinstance(lease,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",lease)
+                or not isinstance(state,str) or state not in {"registered","failed"}
+                or not isinstance(placement,str) or placement != meta.get("placement")
+                or type(ready) is not bool or type(verified) is not bool
+                or not isinstance(sprint,str) or not isinstance(jira,str) or not isinstance(task,str)
+                or len(sprint)>32 or len(jira)>100 or len(task)>100
+                or (jira and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*",jira))
+                or (task and not re.fullmatch(r"[A-Za-z0-9_-]+",task))
+                or (sprint and (not sprint.isdecimal() or not sprint.isascii() or sprint=="0"))
+                or (placement == "backlog" and sprint)
+                or (sprint and meta.get("requested_sprint_id") and sprint != meta["requested_sprint_id"])):
+            raise HTTPException(status_code=400, detail="Malformed receiving-agent registration evidence")
+        if state == "registered" and (not verified or not jira or not task or (placement != "backlog" and not sprint)):
+            raise HTTPException(status_code=400, detail="Missing or mismatched registration evidence")
+        if state == "failed" and (ready or verified):
+            raise HTTPException(status_code=400, detail="Failed registration cannot claim readiness or verification")
+
+        # Store only digests, never raw lease or full report. A lost response can
+        # be replayed only by the same still-authenticated token with the same
+        # last accepted lease and evidence. A new founder retry invalidates it.
+        holder = hashlib.sha256(lease.encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps({"registration_status":state,"placement":placement,
+            "sprint_id":sprint,"jira_key":jira,"task_id":task,"ready":ready,"verified":verified},
+            sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        def replay():
+            latest = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
+            if not latest or not _agent_item(latest,token,request):
+                return None
+            recorded = active_store.hq_meta(latest)
+            if (recorded.get("registration_status") in {"registered","failed"}
+                    and recorded.get("last_report_token_id") == token.token_id
+                    and secrets.compare_digest(recorded.get("last_report_lease_digest",""),holder)
+                    and secrets.compare_digest(recorded.get("last_report_digest",""),digest)):
+                return {"status":"ok","item":_hq_item(latest)}
+            return None
+
+        if (meta.get("registration_status") != "pending" or item["status"] != "needs_info"
+                or item["claimed_by"] or meta.get("lease_token_id") != token.token_id
+                or meta.get("lease_until",0) <= time.time()
+                or not secrets.compare_digest(meta.get("lease_digest",""),holder)):
+            result = replay()
+            if result:
+                return result
+            raise HTTPException(status_code=409, detail="Invalid or expired registration lease")
+
+        # Preserve identities on failure/retry; do not free a previously observed
+        # Jira or Tasks ID for another request. A mismatch requires reconciliation,
+        # not automatic rebinding by a receiving agent or founder retry.
+        if ((jira and meta.get("jira_key") and jira != meta["jira_key"])
+                or (task and meta.get("task_id") and task != meta["task_id"])):
+            raise HTTPException(status_code=409, detail="Registration identity changed; founder reconciliation required")
+        if not active_store.hq_lock_owned(token.org_id, holder):
+            result = replay()
+            if result:
+                return result
+            raise HTTPException(status_code=409, detail="Workspace registration lease expired; reconcile before retry")
+        for candidate in active_store.list_inbox_items(org_id=token.org_id):
+            if candidate["inbox_id"] != inbox_id:
+                previous = active_store.hq_meta(candidate)
+                if ((jira and previous.get("jira_key") == jira) or
+                        (task and previous.get("task_id") == task)):
+                    raise HTTPException(status_code=409, detail="Registration evidence already belongs to a different request")
+        # A partial receipt reserves known IDs but never permits work. Unknown
+        # IDs omitted by a failed reporter do not erase existing reservations.
+        if jira:
+            meta["jira_key"] = jira
+        if task:
+            meta["task_id"] = task
+        if state == "registered":
+            meta["sprint_id"] = sprint
+        meta.update(registration_status=state, reported_ready=(ready and state=="registered"),
+                    reported_verified=(verified and state=="registered"), reported_at=int(time.time()),
+                    dispatch_allowed=False, last_report_token_id=token.token_id,
+                    last_report_lease_digest=holder, last_report_digest=digest)
+        for key in ("lease_digest","lease_token_id","lease_until"):
+            meta.pop(key,None)
+        note = ("Receiving agent reported Jira and Tasks registration; local revalidation required"
+                if state == "registered" else "Receiving agent registration failed; founder may request retry")
+        updated = active_store.cas_agent_registration(item,meta,actor=token.developer_id,note=note)
+        if not updated:
+            result = replay()
+            if result:
+                return result
+            raise HTTPException(status_code=409, detail="Registration changed; no report accepted")
+        # Only successful CAS releases the workspace writer lock. A rejected
+        # report retains the lease so the agent can correct evidence.
+        active_store.hq_unlock(token.org_id, holder)
+        return {"status":"ok","item":_hq_item(updated)}
+
     @app.get("/api/v1/inbox")
     def list_inbox_agent(request: Request, status: str = Query(default="queued")) -> dict[str, Any]:
         if active_store is None:
@@ -806,7 +1029,23 @@ def create_app(
         token = active_store.authenticate_ingest_token(_bearer_token(request))
         if token is None:
             raise HTTPException(status_code=401, detail="Invalid or revoked ingest token")
+        if _agent_hq(token.org_id):
+            if not _agent_capable(request):
+                return {"repo_id": token.repo_id, "items": []}
+            rows = active_store.list_inbox_items(org_id=token.org_id, repo_id=token.repo_id,
+                           status="needs_info" if status=="queued" else status)
+            items = []
+            for i in rows:
+                if not _agent_item(i, token, request):
+                    continue
+                if status == "queued" and not i["claimed_by"] and _reported_eligible(active_store.hq_meta(i)):
+                    # Compatible workers only: a view, never a legacy queued database row.
+                    items.append({**_hq_item(i), "status":"queued"})
+                elif status == "in_progress" and i["claimed_by"] == token.developer_id:
+                    items.append(_hq_item(i))
+            return {"repo_id": token.repo_id, "items":items}
         rows = active_store.list_inbox_items(org_id=token.org_id, repo_id=token.repo_id, status=status)
+        rows = [i for i in rows if not _routed_meta(i)]
         # An HQ runner may only resume/report its own existing claim. A repo token
         # from another developer cannot verify copied local feature state.
         if _hq_enabled(token.org_id):
@@ -827,6 +1066,15 @@ def create_app(
         if not existing or existing["repo_id"] != token.repo_id:
             raise HTTPException(status_code=404, detail="Inbox item not found for this repo")
         meta = active_store.hq_meta(existing)
+        if _agent_hq(token.org_id) or _routed_meta(existing):
+            if (not _agent_item(existing,token,request) or existing["status"]!="needs_info"
+                    or existing["claimed_by"] or not _reported_eligible(meta)):
+                raise HTTPException(status_code=409, detail="Compatible claimant and receiving-agent readiness evidence required")
+            claimed = active_store.cas_agent_registration(existing,meta,actor=token.developer_id,
+                status="in_progress",note="Claimed by compatible receiving agent; local verification required")
+            if not claimed:
+                raise HTTPException(status_code=409, detail="Already claimed")
+            return {"status":"ok","item":_hq_item(claimed)}
         if (_hq_enabled(token.org_id) or meta) and (not _hq_enabled(token.org_id) or not hq.eligible(existing, meta)):
             raise HTTPException(status_code=409, detail="HQ task registration or current-sprint readiness not verified")
         claimed = active_store.claim_inbox_item(inbox_id, org_id=token.org_id, repo_id=token.repo_id, claimed_by=token.developer_id)
@@ -848,6 +1096,10 @@ def create_app(
         current = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
         if current and active_store.hq_meta(current) and not _hq_enabled(token.org_id):
             raise HTTPException(status_code=409, detail="HQ integration unavailable; registered task blocked")
+        if _agent_hq(token.org_id) or (current and _routed_meta(current)):
+            if (not current or not _agent_item(current,token,request) or current["claimed_by"] != token.developer_id
+                    or new_status=="queued"):
+                raise HTTPException(status_code=403, detail="Only compatible authenticated claimant may report; no agent requeue")
         if _hq_enabled(token.org_id):
             if not current or current["repo_id"] != token.repo_id or current["claimed_by"] != token.developer_id:
                 raise HTTPException(status_code=403, detail="Only the authenticated claimant can report HQ task progress")
@@ -869,7 +1121,12 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail="Inbox item not found for this repo")
-        if _hq_enabled(token.org_id):
+        if _agent_hq(token.org_id):
+            active_meta = active_store.hq_meta(updated)
+            active_meta["feedback_status"] = "receiving_agent_responsible"
+            active_store.save_hq_meta(inbox_id,token.org_id,active_meta)
+            updated = active_store.get_inbox_item(inbox_id,org_id=token.org_id) or updated
+        elif _hq_enabled(token.org_id):
             active_meta = active_store.hq_meta(updated)
             active_meta["feedback_status"] = "pending"
             active_store.save_hq_meta(inbox_id, token.org_id, active_meta)
@@ -912,6 +1169,8 @@ def create_app(
         if actor_role != "admin":
             target_dev = dev_id
             target_role = actor_role
+        if _agent_hq(oid) and target_dev != dev_id:
+            _require_hq_founder(request, oid)
         try:
             raw_token, rec = active_store.create_token(repo_id, target_dev, role=target_role, org_id=oid)
         except PermissionError as exc:
@@ -930,6 +1189,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="Token not found")
         if actor_role != "admin" and existing["developer_id"] != dev_id:
             raise HTTPException(status_code=403, detail="Cannot rotate another member's token")
+        if _agent_hq(oid) and existing["developer_id"] != dev_id:
+            _require_hq_founder(request, oid)
         res = active_store.rotate_token(token_id, org_id=oid)
         assert res is not None
         raw_token, rec = res
@@ -947,6 +1208,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="Token not found")
         if actor_role != "admin" and existing["developer_id"] != dev_id:
             raise HTTPException(status_code=403, detail="Cannot revoke another member's token")
+        if _agent_hq(oid) and existing["developer_id"] != dev_id:
+            _require_hq_founder(request, oid)
         active_store.revoke_token(token_id, org_id=oid)
         return {"revoked": True, "token_id": token_id}
 

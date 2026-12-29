@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:hq": "npm run build && node tests/hq-ui-smoke.mjs"
+    "test:hq": "npm run build && node tests/hq-ui-smoke.mjs && HQ_UI_ROUTED=1 node tests/hq-ui-smoke.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

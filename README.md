@@ -22,7 +22,7 @@ Configuration is in `.env.example`. Production runs as a container (`compose.pro
 
 ## Optional HQ integration
 
-Use the [HQ integration guide](docs/integrations/hq.md) for founder-only Jira/Tasks registration, verified sprint dispatch, company specialist telemetry and read-only schedule visibility. Disabled by default; requires scoped connectors and staged owner review.
+Use the [HQ integration guide](docs/integrations/hq.md) for founder-only Jira/Tasks registration, verified sprint dispatch, company specialist telemetry and read-only schedule visibility. Disabled by default. Choose direct registration with scoped central connectors, or opt-in receiving-agent routing with each team member’s own authorized Jira/Sheets access; staged owner review is required.
 
 ## Local mode quickstart
 
