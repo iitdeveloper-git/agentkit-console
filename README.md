@@ -18,7 +18,7 @@ Control plane for [AgentKit](https://github.com/iitdeveloper-git/agentkit)-gover
 - **Fails closed:** with a database configured, the Console refuses to start without `IAM_ISSUER`, `IAM_CLIENT_ID` and `SESSION_SECRET`. `AGENTKIT_ALLOW_NO_AUTH=1` overrides this for local development only.
 - **Public routes:** `GET /api/health` returns only `{"status":"ok"}`. Ingest, inbox and webhook routes authenticate with a token or signature.
 
-Configuration is in `.env.example`. Production runs as a container (`compose.prod.yaml`, Caddy config in `deploy/caddy/`).
+Configuration is in `.env.example`. Production runs as a container (`compose.prod.yaml`, Caddy config in `deploy/caddy/`). See the [deployment runbook](docs/deployment.md) for DeployKit CI/CD, secrets, tag releases, and rollback procedures.
 
 ## Optional HQ integration
 
