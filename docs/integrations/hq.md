@@ -92,3 +92,23 @@ no routed work and cannot claim or update it, regardless of mode changes.
 - Deployment and actual connected-account tests, independent adversarial review,
   and founder acceptance are separate prerequisites; synthetic tests do not
   verify live permissions or credentials.
+
+### Registration reconciliation and operations
+
+A failed receipt may report already observed Jira or Tasks IDs as partial
+evidence, but may not assert verification or readiness. Those identities stay
+reserved to the request across retries, including failures that omit them.
+The same authenticated token may replay its last identical accepted receipt
+without another write; a founder retry invalidates the old receipt lease.
+A conflicting identity requires founder reconciliation of the actual source
+records; the ordinary retry does not reassign or release IDs. There is no
+automatic reassignment or identity-reset operation.
+
+The workspace lease coordinates Console-routed registrations only. Independent
+interactive changes outside that flow must be coordinated separately with the
+shared Tasks owner. The receiving agent must stop writes before the advertised
+lease expiry and reconcile any uncertain partial write using the same durable
+request ID. Deployment review must confirm the configured developer identities,
+token administration and membership policies, appropriate founder-only controls,
+and whether displayed owner/account identities are appropriate for the workspace
+audience. Do not assume those operational controls have been live-tested.

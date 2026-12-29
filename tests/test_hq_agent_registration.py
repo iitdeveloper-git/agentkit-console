@@ -123,6 +123,7 @@ def test_parked_and_failed(tmp_path):
         retry=agent.post(path+"/registration/claim")
         assert retry.status_code==200
         failed=evidence(retry.json()["lease_id"],placement,sprint,"failed",False,False)
+        failed.update(jira_key=proof["jira_key"],task_id=proof["task_id"])
         assert agent.post(path+"/registration/report",json=failed).status_code==200
     store.close()
 
@@ -185,3 +186,71 @@ def test_workspace_lock_atomic_between_store_connections_and_expiry(tmp_path):
     first.hq_unlock("synthetic",winner)
     assert second.hq_lock_owned("synthetic",loser)
     first.close();second.close()
+
+def test_receipt_replay_partial_identity_and_rebind_are_fail_closed(tmp_path):
+    founder,admin,worker,store=setup(tmp_path)
+    a=worker("dev@example.test")
+    item,_=submit(founder,id="88999999-1111-4111-8111-111111111111")
+    iid=item["inbox_id"]
+    path=f"/api/v1/inbox/{iid}/registration"
+    lease=a.post(path+"/claim").json()["lease_id"]
+    partial=evidence(lease,sprint="10",state="failed",ready=False,verified=False)
+    partial.pop("task_id")
+    first=a.post(path+"/report",json=partial)
+    assert first.status_code==200,first.text
+    assert first.json()["item"]["hq_registration"]["jira_key"]=="DEMO-1"
+    assert not first.json()["item"]["hq_registration"]["dispatch_allowed"]
+    event_count=len(store.list_inbox_events(iid,org_id=DEFAULT_ORG_ID))
+    replay=a.post(path+"/report",json=partial)
+    assert replay.status_code==200,replay.text
+    assert len(store.list_inbox_events(iid,org_id=DEFAULT_ORG_ID))==event_count
+    assert "last_report" not in str(replay.json())
+    assert worker("dev@example.test").post(path+"/report",json=partial).status_code==409
+    assert a.post(path+"/report",json={**partial,"jira_key":"DEMO-2"}).status_code==409
+
+    # A new request may not reserve a Jira ID already reported on a failed receipt.
+    other,_=submit(founder,id="88999998-1111-4111-8111-111111111111")
+    op=f"/api/v1/inbox/{other['inbox_id']}/registration"
+    ol=a.post(op+"/claim").json()["lease_id"]
+    assert a.post(op+"/report",json={**partial,"lease_id":ol}).status_code==409
+    assert a.post(op+"/report",json={**partial,"lease_id":ol,"jira_key":"DEMO-2"}).status_code==200
+    # Retry retains partial Jira ID; changed evidence cannot rebind it.
+    assert founder.post(f"/api/inbox/{iid}/requeue",json={}).status_code==200
+    assert a.post(path+"/report",json=partial).status_code==409
+    newlease=a.post(path+"/claim").json()["lease_id"]
+    assert a.post(path+"/report",json={**evidence(newlease),"jira_key":"DEMO-3"}).status_code==409
+    complete=evidence(newlease)
+    result=a.post(path+"/report",json=complete)
+    assert result.status_code==200,result.text
+    assert result.json()["item"]["hq_registration"]["task_id"]=="T-01"
+    assert a.post(path+"/report",json=complete).status_code==200
+    # A failed retry omitting known IDs cannot free either ID.
+    assert founder.post(f"/api/inbox/{iid}/requeue",json={}).status_code==200
+    faillease=a.post(path+"/claim").json()["lease_id"]
+    fail={"lease_id":faillease,"registration_status":"failed","placement":"current","sprint_id":"","ready":False,"verified":False}
+    r=a.post(path+"/report",json=fail)
+    assert r.status_code==200,r.text
+    assert (r.json()["item"]["hq_registration"]["jira_key"],r.json()["item"]["hq_registration"]["task_id"])==("DEMO-1","T-01")
+    assert founder.post(f"/api/inbox/{iid}/requeue",json={}).status_code==200
+    retry=a.post(path+"/claim").json()["lease_id"]
+    assert a.post(path+"/report",json={**evidence(retry),"task_id":"T-99"}).status_code==409
+    assert a.post(path+"/report",json=evidence(retry)).status_code==200
+    store.close()
+
+def test_registration_report_malformed_json_and_unhashable_status_400(tmp_path):
+    founder,admin,worker,store=setup(tmp_path)
+    a=worker("dev@example.test")
+    item,_=submit(founder)
+    path=f"/api/v1/inbox/{item['inbox_id']}/registration"
+    lease=a.post(path+"/claim").json()["lease_id"]
+    for data in ("{","[]","null","\udcff"):
+        if data=="\udcff":
+            result=a.post(path+"/report",content=b"\xff",headers={"Content-Type":"application/json"})
+        else:
+            result=a.post(path+"/report",content=data,headers={"Content-Type":"application/json"})
+        assert result.status_code==400,result.text
+    assert a.post(path+"/report",json={**evidence(lease),"registration_status":[]}).status_code==400
+    assert a.post(path+"/report",json={**evidence(lease),"registration_status":{}}).status_code==400
+    assert a.post(path+"/report",json={**evidence(lease),"unexpected":"value"}).status_code==400
+    assert a.post(path+"/report",json=evidence(lease)).status_code==200
+    store.close()

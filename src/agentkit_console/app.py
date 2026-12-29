@@ -831,7 +831,8 @@ def create_app(
                 if meta.get("lease_until", 0) > time.time():
                     raise HTTPException(status_code=409, detail="Receiving agent registration lease is active")
                 meta.update(registration_status="pending", dispatch_allowed=False, reported_ready=False, reported_verified=False)
-                for key in ("lease_digest", "lease_token_id", "lease_until"):
+                for key in ("lease_digest", "lease_token_id", "lease_until", "last_report_token_id",
+                            "last_report_lease_digest", "last_report_digest"):
                     meta.pop(key, None)
                 item = active_store.cas_agent_registration(existing, meta, actor=dev_id, actor_role="admin", note="Registration retry requested by founder")
                 if not item:
@@ -918,61 +919,107 @@ def create_app(
         token = _routed_token(request)
         item = _routed_existing(inbox_id, request, token)
         meta = active_store.hq_meta(item)
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="Registration evidence must be an object")
+        try:
+            raw = await request.body()
+            if len(raw) > 16384:
+                raise ValueError("Registration evidence too large")
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise HTTPException(status_code=400, detail="Malformed registration JSON") from None
+        if not isinstance(body, dict) or set(body) - {
+                "lease_id","registration_status","placement","sprint_id","jira_key","task_id","ready","verified"}:
+            raise HTTPException(status_code=400, detail="Registration evidence must contain only supported fields")
         lease = body.get("lease_id")
-        if (not isinstance(lease, str) or len(lease) > 128 or meta.get("registration_status") != "pending"
-                or item["status"] != "needs_info" or item["claimed_by"]
-                or meta.get("lease_token_id") != token.token_id or meta.get("lease_until", 0) <= time.time()
-                or not secrets.compare_digest(meta.get("lease_digest", ""), hashlib.sha256(lease.encode()).hexdigest())):
-            raise HTTPException(status_code=409, detail="Invalid or expired registration lease")
         state, placement, sprint = body.get("registration_status"), body.get("placement"), body.get("sprint_id", "")
         jira, task = body.get("jira_key", ""), body.get("task_id", "")
         ready, verified = body.get("ready"), body.get("verified")
-        if (state not in {"registered","failed"} or placement != meta.get("placement")
+        if (not isinstance(lease,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",lease)
+                or not isinstance(state,str) or state not in {"registered","failed"}
+                or not isinstance(placement,str) or placement != meta.get("placement")
                 or type(ready) is not bool or type(verified) is not bool
                 or not isinstance(sprint,str) or not isinstance(jira,str) or not isinstance(task,str)
                 or len(sprint)>32 or len(jira)>100 or len(task)>100
-                or (jira and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+",jira))
-                or (task and not re.fullmatch(r"[A-Za-z0-9_-]+",task))):
+                or (jira and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*",jira))
+                or (task and not re.fullmatch(r"[A-Za-z0-9_-]+",task))
+                or (sprint and (not sprint.isdecimal() or not sprint.isascii() or sprint=="0"))
+                or (placement == "backlog" and sprint)
+                or (sprint and meta.get("requested_sprint_id") and sprint != meta["requested_sprint_id"])):
             raise HTTPException(status_code=400, detail="Malformed receiving-agent registration evidence")
-        if state == "registered" and (not verified or not jira or not task
-                or (placement == "backlog" and sprint) or (placement != "backlog" and (not sprint.isdecimal() or not sprint.isascii() or sprint=="0"))
-                or (meta.get("requested_sprint_id") and sprint != meta["requested_sprint_id"])):
+        if state == "registered" and (not verified or not jira or not task or (placement != "backlog" and not sprint)):
             raise HTTPException(status_code=400, detail="Missing or mismatched registration evidence")
-        # Serialize receipt identity reservation across different requests; prevent
-        # one Jira/Tasks pair being reused as evidence for unrelated work.
-        holder = meta["lease_digest"]
-        if not active_store.hq_lock_owned(token.org_id, holder):
-            raise HTTPException(status_code=409, detail="Workspace registration lease expired; reconcile before retry")
-        if state == "registered":
-            for candidate in active_store.list_inbox_items(org_id=token.org_id):
-                if candidate["inbox_id"] != inbox_id:
-                    previous = active_store.hq_meta(candidate)
-                    if previous.get("jira_key") == jira or previous.get("task_id") == task:
-                        raise HTTPException(status_code=409, detail="Registration evidence already belongs to a different request")
-        response = _record_agent_report(item, meta, token, state, placement, sprint, jira, task, ready, verified)
-        # Invalid evidence leaves lease active for correction. Only a successful
-        # CAS report (registered or failed) releases the shared writer lock.
-        active_store.hq_unlock(token.org_id, holder)
-        return response
+        if state == "failed" and (ready or verified):
+            raise HTTPException(status_code=400, detail="Failed registration cannot claim readiness or verification")
 
-    def _record_agent_report(item, meta, token, state, placement, sprint, jira, task, ready, verified):
-        # An authenticated report cannot establish independent verification.
-        # Never persist agent-supplied arbitrary notes or URLs.
+        # Store only digests, never raw lease or full report. A lost response can
+        # be replayed only by the same still-authenticated token with the same
+        # last accepted lease and evidence. A new founder retry invalidates it.
+        holder = hashlib.sha256(lease.encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps({"registration_status":state,"placement":placement,
+            "sprint_id":sprint,"jira_key":jira,"task_id":task,"ready":ready,"verified":verified},
+            sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        def replay():
+            latest = active_store.get_inbox_item(inbox_id, org_id=token.org_id)
+            if not latest or not _agent_item(latest,token,request):
+                return None
+            recorded = active_store.hq_meta(latest)
+            if (recorded.get("registration_status") in {"registered","failed"}
+                    and recorded.get("last_report_token_id") == token.token_id
+                    and secrets.compare_digest(recorded.get("last_report_lease_digest",""),holder)
+                    and secrets.compare_digest(recorded.get("last_report_digest",""),digest)):
+                return {"status":"ok","item":_hq_item(latest)}
+            return None
+
+        if (meta.get("registration_status") != "pending" or item["status"] != "needs_info"
+                or item["claimed_by"] or meta.get("lease_token_id") != token.token_id
+                or meta.get("lease_until",0) <= time.time()
+                or not secrets.compare_digest(meta.get("lease_digest",""),holder)):
+            result = replay()
+            if result:
+                return result
+            raise HTTPException(status_code=409, detail="Invalid or expired registration lease")
+
+        # Preserve identities on failure/retry; do not free a previously observed
+        # Jira or Tasks ID for another request. A mismatch requires reconciliation,
+        # not automatic rebinding by a receiving agent or founder retry.
+        if ((jira and meta.get("jira_key") and jira != meta["jira_key"])
+                or (task and meta.get("task_id") and task != meta["task_id"])):
+            raise HTTPException(status_code=409, detail="Registration identity changed; founder reconciliation required")
+        if not active_store.hq_lock_owned(token.org_id, holder):
+            result = replay()
+            if result:
+                return result
+            raise HTTPException(status_code=409, detail="Workspace registration lease expired; reconcile before retry")
+        for candidate in active_store.list_inbox_items(org_id=token.org_id):
+            if candidate["inbox_id"] != inbox_id:
+                previous = active_store.hq_meta(candidate)
+                if ((jira and previous.get("jira_key") == jira) or
+                        (task and previous.get("task_id") == task)):
+                    raise HTTPException(status_code=409, detail="Registration evidence already belongs to a different request")
+        # A partial receipt reserves known IDs but never permits work. Unknown
+        # IDs omitted by a failed reporter do not erase existing reservations.
+        if jira:
+            meta["jira_key"] = jira
+        if task:
+            meta["task_id"] = task
         if state == "registered":
-            meta.update(jira_key=jira, task_id=task, sprint_id=sprint)
+            meta["sprint_id"] = sprint
         meta.update(registration_status=state, reported_ready=(ready and state=="registered"),
                     reported_verified=(verified and state=="registered"), reported_at=int(time.time()),
-                    dispatch_allowed=False)
+                    dispatch_allowed=False, last_report_token_id=token.token_id,
+                    last_report_lease_digest=holder, last_report_digest=digest)
         for key in ("lease_digest","lease_token_id","lease_until"):
             meta.pop(key,None)
         note = ("Receiving agent reported Jira and Tasks registration; local revalidation required"
                 if state == "registered" else "Receiving agent registration failed; founder may request retry")
         updated = active_store.cas_agent_registration(item,meta,actor=token.developer_id,note=note)
         if not updated:
+            result = replay()
+            if result:
+                return result
             raise HTTPException(status_code=409, detail="Registration changed; no report accepted")
+        # Only successful CAS releases the workspace writer lock. A rejected
+        # report retains the lease so the agent can correct evidence.
+        active_store.hq_unlock(token.org_id, holder)
         return {"status":"ok","item":_hq_item(updated)}
 
     @app.get("/api/v1/inbox")
