@@ -12,8 +12,10 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY --from=ui /src/agentkit_console/static/dist ./src/agentkit_console/static/dist
 
-RUN pip install --no-cache-dir ".[server]" \
-    && useradd --create-home --shell /bin/bash appuser
+RUN pip install --no-cache-dir ".[server,hq]" \
+    && python3 -c "import google.auth" \
+    && groupadd --gid 10001 appuser \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash appuser
 
 USER appuser
 EXPOSE 3045

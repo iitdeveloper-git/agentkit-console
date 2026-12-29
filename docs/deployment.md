@@ -11,7 +11,8 @@
 | Host / SSH user | `<VPS_HOST>` / `<DEPLOY_USER>` (in `docker` group; note `docker` group grants root-equivalent access) |
 | Directory | `/opt/agentkit-console` (contains `compose.prod.yaml` and `.env`) |
 | Container / Compose service | `agentkit-console` |
-| Image | `ghcr.io/iitdeveloper-git/agentkit-console:${IMAGE_TAG:?IMAGE_TAG must be set}` |
+| Image | `ghcr.io/iitdeveloper-git/agentkit-console:${IMAGE_TAG:?IMAGE_TAG must be set}` (includes `.[server,hq]`, runs as non-root `appuser` `10001:10001`) |
+| Google SA mount | Single file `${HQ_GOOGLE_CREDENTIALS_FILE}` → `/run/secrets/hq-sheets-sa.json` (`read_only: true`, `create_host_path: false`) |
 | Port binding | `127.0.0.1:3045:3045` |
 | Docker networks | `iitd_data_network`, `iitd_edge_network` (both external) |
 | Reverse proxy | Caddy site config (`deploy/caddy/agentkit-console.caddy`) |
@@ -75,8 +76,18 @@ Configure at **repository or organization scope** (see security boundary note ab
    # closed if someone runs `docker compose up -d` without an explicit IMAGE_TAG.
    # Normal DeployKit deploys override this via shell `export IMAGE_TAG=...`.
    IMAGE_TAG=UNSET_USE_EXPLICIT_TAG
+   # Absolute path to the single dedicated Google service-account JSON file (never a directory).
+   # Permissions: parent dir owned by root:root (mode 0700); file owned by 10001:10001 (mode 0400)
+   # so unprivileged host users (including ubuntu UID 1000) cannot read it directly.
+   # Note: host users in the docker group remain root-equivalent and can still access it deliberately.
+   HQ_GOOGLE_CREDENTIALS_FILE=/opt/agentkit-console/secrets/hq-sheets-sa.json
    ```
-   *(Upstream follow-up: update `iitdeveloper-git/deploykit` so rollback exports `IMAGE_TAG` in the same SSH command.)*
+   - **Order matters:** place the JSON file and add `HQ_GOOGLE_CREDENTIALS_FILE` to `.env` **before** copying the new `compose.prod.yaml` (every `docker compose` command fails without it).
+   - The container mounts only that single file read-only at `/run/secrets/hq-sheets-sa.json` and sets `GOOGLE_APPLICATION_CREDENTIALS` accordingly.
+   - **Preflight (after `build-and-push` makes `<tag>` pullable, before approving `deploy`):** `IMAGE_TAG=<tag> docker compose -f compose.prod.yaml run --rm --no-deps agentkit-console sh -c 'test -f "$GOOGLE_APPLICATION_CREDENTIALS" && test -r "$GOOGLE_APPLICATION_CREDENTIALS"'` (prints no contents).
+   - **Key rotation:** after an atomic replace of the JSON file, run `up -d --force-recreate` so the container picks up the new inode.
+   - **Rollback UID note:** images older than the `10001:10001` pin cannot read a `10001:10001 0400` file (harmless only for pre-HQ images that do not read `GOOGLE_APPLICATION_CREDENTIALS`).
+   - **Upstream follow-up:** update `iitdeveloper-git/deploykit` so `deploy-ssh-docker.yml` line 251 exports `IMAGE_TAG` during rollback.
 4. **GHCR pull authentication (before `deploy` runs):**
    - **Recommended for private package:** set `REGISTRY_USERNAME` + `REGISTRY_PASSWORD` (`read:packages` PAT) before tagging.
    - **Alternative for public package:** push the first release tag, let `build-and-push` finish while **holding the `Production` reviewer approval**, switch `ghcr.io/iitdeveloper-git/agentkit-console` visibility to **Public** in GitHub Packages, and only then approve `deploy`.
